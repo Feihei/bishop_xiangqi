@@ -1,0 +1,64 @@
+# AGENTS.md — 编码代理工作指南
+
+面向在本仓库工作的编码代理 / AI 助手。游戏玩法、变体规则与 AI 算法细节见 `README.md`，本文件只记录开发与验证约定，避免与 README 重复。
+
+## 项目概览
+
+- 纯前端单页游戏：原生 HTML / CSS / JavaScript，**无任何依赖、无构建步骤**。
+- 所有游戏逻辑与 AI 引擎都在 `script.js` 一个文件内（约 2200 行，`DOMContentLoaded` 闭包包裹）。
+- Node 仅用于运行测试与基准脚本（同样无依赖）。
+
+## 常用命令
+
+```bash
+node test-engine.js                      # 引擎全量测试套件（改动 script.js 后必须跑）
+node bench.js                            # 性能基准：各难度搜索 + Zobrist 微基准
+node ai-vs-ai.js sanity                  # 自对弈正确性验证
+node ai-vs-ai.js smoke                   # 快速对弈冒烟（easy / medium 各一局）
+node ai-vs-ai.js full g1 g2 g3           # 完整平衡性测试（可拆多进程并行）
+python -m http.server 8000               # 本地预览（或直接双击 index.html）
+```
+
+## script.js 结构地图
+
+按文件内 `// ============ ... ============` 分区注释定位：
+
+| 分区 | 内容 |
+| --- | --- |
+| 文件开头 | `gameState`（棋盘、行棋方、模式、AI 难度/深度）、`PIECE_TYPES`（棋子编码为 `[type, isWhite]` 二元数组，`true` 为白方） |
+| 反向射线攻击检测 | `isSquareAttacked` 从目标格向外扫描攻击者 |
+| Zobrist 哈希基础设施 | int32 双键（hi/lo 模拟 64 位），组合键取 53 位防精度溢出 |
+| Transposition Table | 置换表跨回合保留，按代次淘汰旧条目 |
+| 评估 | 子力 + 位置价值表，随走子增量维护 |
+| negamax 主搜索 | PVS、空着裁剪、LMR、Aspiration Windows、静态搜索 |
+| 栈式 make/unmake | 预分配撤销帧，`makeAIMoveInternal(move)` 返回撤销函数 |
+| 开局多样性 | 前两手从接近最优候选池随机挑选 |
+| 调试/测试钩子 | 引擎以 `window.__bishopEngine` 暴露（`findBestMove`、`getStats`、`MATE_BOUND`、`isPlayerMated` 等） |
+
+## 引擎关键约定（改引擎前必读）
+
+1. **黑方视角硬编码**：`findBestMove` 的 maximizer 固定为黑方。让 AI 执白时靠镜像法（换色 + 行翻转）实现，见 `ai-vs-ai.js` 头部注释。评估与走法生成必须保持对该镜像变换对称。
+2. **伪合法生成 + 懒合法性验证**：走法先生成后验证，合法性检查内嵌在搜索/静态搜索中；新增走法分支时不要在生成阶段做全量验证。
+3. **增量状态必须一致**：Zobrist 键、增量静态分、王位置缓存都在 make/unmake 中增量维护，任何改动须保证搜索后棋盘、行棋方、增量分完全还原（测试 3、6、7 会检查）。
+4. **mate 分数**：以 `MATE_BOUND = 90000` 为界，从 TT 读出时按 ply 校正；困毙与将死同值（游戏规则"困毙同负"）。
+5. **搜索时限**：easy/medium/hard 深度见 `gameState.aiDepths`，5 秒墙钟兜底；调试可用测试钩子直接设时限。
+
+## 测试与验证要求
+
+- 改 `script.js`（引擎、走法、评估、UI 逻辑）后**必须**运行 `node test-engine.js`，全部断言通过才算完成。
+- 涉及搜索或评估的性能相关改动，另跑 `node bench.js` 对比节点数/耗时，避免性能回退。
+- 涉及开局随机性或平衡性改动，跑 `node ai-vs-ai.js sanity && node ai-vs-ai.js smoke`。
+- 三个测试脚本都通过 `makeStubEl()` DOM 桩在 Node 中直接加载 `script.js`，无需浏览器；修改 `script.js` 顶层结构时注意保持桩兼容。
+- `ai-vs-ai-progress-*.jsonl` 与 `ai-vs-ai-results-*.json` 是运行产物（已加入 `.gitignore`，支持断点续跑），**不要提交、不要手工编辑**。
+
+## 代码风格
+
+- 无框架、无第三方依赖；新功能优先在现有单文件结构内按分区注释扩展。
+- 注释与日志使用中文，注释说明"为什么"（含轮次标记如 P4/P5），与现有风格一致。
+- 棋盘坐标统一为 `board[row][col]`，`row 0` 为黑方底线、`row 9` 为白方底线。
+- UI 相关改动需在浏览器中实际验证（元素存在、事件绑定、模式切换循环正常）。
+
+## Git 约定
+
+- 换行符统一 LF，由 `.gitattributes` 强制（`* text=auto eol=lf`），不要在提交中混入 CRLF。
+- 提交信息用中文一行式，参考现有历史（如"ai算法P4轮优化"）。
