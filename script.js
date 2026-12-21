@@ -12,6 +12,7 @@ document.addEventListener('DOMContentLoaded', () => {
         maxHistorySize: 1000,
         repetitionCount: new Map(), 
         gameMode: 'pvc',
+        aiColor: 'black', // P5：人机对战中 AI 的执子方（'black' | 'white'），negamax 化后支持执白
         aiThinking: false,
         aiDifficulty: 'medium',
         aiDepths: { easy: 2, medium: 4, hard: 6 }, // P4：搜索提速后上调（5 秒墙钟兜底）
@@ -39,15 +40,18 @@ document.addEventListener('DOMContentLoaded', () => {
         [PIECE_TYPES.PAWN]: { true: '兵', false: '卒' }
     };
     
-    // 棋子基本价值
+    // 棋子基本价值（P5：整体 ×3 重新校准量纲——原版位置价值表最大 5 分与兵=1 同量纲，
+    // 位置分可压倒子力分（士的位置分 3 > 士本值 2）。×3 后位置占比：
+    // 车 4/27≈15%、马 3/12=25%、炮 4/13.5≈30%、象 5/12≈42%、士 3/6=50%、兵 5/3≈167%
+    // （兵冲到底线附近位置分高于本值属于刻意设计：兵的价值随推进大幅增长）。
     const pieceValues = [
-        100,    // KING
-        9,      // ROOK
-        4,      // KNIGHT
-        4.5,    // CANNON
-        4,      // BISHOP
-        2,      // ADVISOR
-        1       // PAWN
+        300,    // KING（王不会被吃，此值只影响 MVV-LVA 排序与 delta 剪枝）
+        27,     // ROOK
+        12,     // KNIGHT
+        13.5,   // CANNON
+        12,     // BISHOP
+        6,      // ADVISOR
+        3       // PAWN
     ];
 
     // 棋子初始布局
@@ -90,6 +94,12 @@ document.addEventListener('DOMContentLoaded', () => {
         return dst;
     }
 
+    // P5：AI 执子方判断（negamax 化后 AI 可执白）。双人模式返回 false。
+    function isAISide(isWhite) {
+        return gameState.gameMode === 'pvc' &&
+            gameState.aiColor === (isWhite ? 'white' : 'black');
+    }
+
     // 初始化棋盘
     function initBoard() {
         gameState.board = cloneBoard(initialSetup);
@@ -105,6 +115,12 @@ document.addEventListener('DOMContentLoaded', () => {
         statusText.textContent = '白方回合，请走棋';
         currentPlayerText.textContent = '白方回合';
         turnIndicator.style.background = 'white';
+
+        // 模式标签与按钮文案（P5：区分 AI 执黑/执白，按钮提示下一步切换目标）
+        gameModeText.textContent = gameState.gameMode === 'pvp' ? '双人对战'
+            : (gameState.aiColor === 'white' ? '人机对战（AI执白）' : '人机对战（AI执黑）');
+        modeBtn.textContent = gameState.gameMode === 'pvp' ? '切换为人机对战（AI执黑）'
+            : (gameState.aiColor === 'white' ? '切换为双人对战' : '切换为人机对战（AI执白）');
 
         // 创建棋盘格子
         chessboard.innerHTML = '';
@@ -155,8 +171,8 @@ document.addEventListener('DOMContentLoaded', () => {
         // 清除走子提示标记
         clearMoveIndicators();
 
-        // 如果是人机对战且AI先手，则触发AI移动
-        if (gameState.gameMode === 'pvc' && !gameState.currentPlayer) {
+        // 如果轮到 AI 执子的一方走棋，则触发AI移动（P5：支持 AI 执白先手）
+        if (isAISide(gameState.currentPlayer)) {
             setTimeout(makeAIMove, 500);
         }
     }
@@ -211,16 +227,26 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // 切换游戏模式
+    // 切换游戏模式（P5：三态循环 人机执黑 → 人机执白 → 双人）
     modeBtn.addEventListener('click', () => {
-        if (gameState.gameMode === 'pvp') {
-            gameState.gameMode = 'pvc';
-            modeBtn.textContent = '切换为双人对战';
-            gameModeText.textContent = '人机对战';
+        if (gameState.gameMode === 'pvc') {
+            if (gameState.aiColor === 'black') {
+                // 人机（执黑）→ 人机（执白）
+                gameState.aiColor = 'white';
+                gameModeText.textContent = '人机对战（AI执白）';
+                modeBtn.textContent = '切换为双人对战';
+            } else {
+                // 人机（执白）→ 双人
+                gameState.gameMode = 'pvp';
+                gameModeText.textContent = '双人对战';
+                modeBtn.textContent = '切换为人机对战（AI执黑）';
+            }
         } else {
-            gameState.gameMode = 'pvp';
-            modeBtn.textContent = '切换为人机对战';
-            gameModeText.textContent = '双人对战';
+            // 双人 → 人机（执黑）
+            gameState.gameMode = 'pvc';
+            gameState.aiColor = 'black';
+            gameModeText.textContent = '人机对战（AI执黑）';
+            modeBtn.textContent = '切换为人机对战（AI执白）';
         }
         initBoard();
     });
@@ -230,7 +256,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (gameState.gameOver) return;
         
         // 如果是人机对战模式且AI正在思考，禁用点击
-        if (gameState.gameMode === 'pvc' && gameState.aiThinking) return;
+        // AI 回合且正在思考时禁用点击（P5：AI 可能执白或执黑）
+        if (gameState.aiThinking && isAISide(gameState.currentPlayer)) return;
         
         event.stopPropagation();
         const pieceElement = event.target;
@@ -296,7 +323,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (gameState.gameOver || !gameState.selectedPiece) return;
         
         // 如果是人机对战模式且AI正在思考，禁用点击
-        if (gameState.gameMode === 'pvc' && gameState.aiThinking) return;
+        if (gameState.aiThinking && isAISide(gameState.currentPlayer)) return;
         
         const cell = event.currentTarget;
         const row = parseInt(cell.dataset.row);
@@ -318,6 +345,18 @@ document.addEventListener('DOMContentLoaded', () => {
     // 替代 P2 的全盘扫描 + canPieceAttack 系列，速度提升数倍，是搜索深度的关键）。
 
     // 棋子基础移动规则
+    // P5：走法生成的静态偏移表（避免每次调用分配数组与闭包）
+    // 马：[dr, dc, legDr, legDc] 平铺 × 8（腿格 = 长轴方向贴身一格）
+    const KNIGHT_OFFSETS = [
+        -2, -1, -1, 0,  -2, 1, -1, 0,
+        -1, -2, 0, -1,  -1, 2, 0, 1,
+        1, -2, 0, -1,   1, 2, 0, 1,
+        2, -1, 1, 0,    2, 1, 1, 0
+    ];
+    const BISHOP_DIRS = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+    const ADVISOR_OFFSETS = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+    const KING_OFFSETS = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+
     function getBasicMoves(row, col, piece) {
         const moves = [];
         const [type, isWhite] = piece;
@@ -341,33 +380,23 @@ document.addEventListener('DOMContentLoaded', () => {
                 break;
                 
             case PIECE_TYPES.KNIGHT: // 马
-                const knightMoves = [
-                    [row - 2, col - 1], [row - 2, col + 1], // 上
-                    [row - 1, col - 2], [row - 1, col + 2], // 左上、右上
-                    [row + 1, col - 2], [row + 1, col + 2], // 左下、右下
-                    [row + 2, col - 1], [row + 2, col + 1]  // 下
-                ];
-                
-                knightMoves.forEach(([r, c]) => {
+                // P5：静态偏移表平铺循环（原版每次调用分配 8 元素数组 + forEach 闭包）
+                for (let k = 0; k < 8; k++) {
+                    const base = k << 2;
+                    const r = row + KNIGHT_OFFSETS[base];
+                    const c = col + KNIGHT_OFFSETS[base + 1];
+                    if (r < 0 || r >= 10 || c < 0 || c >= 9) continue;
                     // 检查蹩马腿
-                    if (r >= 0 && r < 10 && c >= 0 && c < 9) {
-                        const legRow = row + Math.sign(r - row) * (Math.abs(r - row) > 1 ? 1 : 0);
-                        const legCol = col + Math.sign(c - col) * (Math.abs(c - col) > 1 ? 1 : 0);
-                        
-                        if (gameState.board[legRow][legCol] === null) {
-                            addMoveIfValid(r, c, isWhite, moves);
-                        }
+                    if (gameState.board[row + KNIGHT_OFFSETS[base + 2]][col + KNIGHT_OFFSETS[base + 3]] === null) {
+                        addMoveIfValid(r, c, isWhite, moves);
                     }
-                });
+                }
                 break;
                 
             case PIECE_TYPES.BISHOP: // 象（国际象棋主教走法：对角线无距离限制，可过河。非传统中国象棋"象不过河"规则。）
-                // 四个斜线方向
-                const directions = [
-                    [-1, -1], [-1, 1], [1, -1], [1, 1]
-                ];
-                
-                directions.forEach(([dr, dc]) => {
+                // 四个斜线方向（P5：静态方向表 + 循环）
+                for (let d = 0; d < 4; d++) {
+                    const dr = BISHOP_DIRS[d][0], dc = BISHOP_DIRS[d][1];
                     for (let i = 1; i < 9; i++) {
                         const r = row + dr * i;
                         const c = col + dc * i;
@@ -376,16 +405,12 @@ document.addEventListener('DOMContentLoaded', () => {
                         
                         if (!addMoveIfValid(r, c, isWhite, moves)) break;
                     }
-                });
+                }
                 break;
                 
             case PIECE_TYPES.ADVISOR: // 士
-                const advisorMoves = [
-                    [row - 1, col - 1], [row - 1, col + 1],
-                    [row + 1, col - 1], [row + 1, col + 1]
-                ];
-                
-                advisorMoves.forEach(([r, c]) => {
+                for (let d = 0; d < 4; d++) {
+                    const r = row + ADVISOR_OFFSETS[d][0], c = col + ADVISOR_OFFSETS[d][1];
                     if (r >= 0 && r < 10 && c >= 3 && c <= 5) {
                         if (isWhite && r >= 7) {
                             addMoveIfValid(r, c, isWhite, moves);
@@ -393,17 +418,13 @@ document.addEventListener('DOMContentLoaded', () => {
                             addMoveIfValid(r, c, isWhite, moves);
                         }
                     }
-                });
+                }
                 break;
                 
 
             case PIECE_TYPES.KING: // 将帅
-                const kingMoves = [
-                    [row - 1, col], [row + 1, col],
-                    [row, col - 1], [row, col + 1]
-                ];
-                
-                kingMoves.forEach(([r, c]) => {
+                for (let d = 0; d < 4; d++) {
+                    const r = row + KING_OFFSETS[d][0], c = col + KING_OFFSETS[d][1];
                     if (r >= 0 && r < 10 && c >= 3 && c <= 5) {
                         if (isWhite && r >= 7) {
                             addMoveIfValid(r, c, isWhite, moves);
@@ -411,7 +432,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             addMoveIfValid(r, c, isWhite, moves);
                         }
                     }
-                });
+                }
                 
                 // 将帅对脸规则
                 for (let r = row - 1; r >= 0; r--) {
@@ -475,26 +496,22 @@ document.addEventListener('DOMContentLoaded', () => {
                 break;
                 
             case PIECE_TYPES.PAWN: // 兵/卒
-                const pawnMoves = [];
+                // P5：直接调用（原版每次调用分配 pawnMoves 数组 + forEach 闭包）
                 if (isWhite) {
                     // 白方向上移动
-                    pawnMoves.push([row - 1, col]);
+                    if (row - 1 >= 0) addMoveIfValid(row - 1, col, isWhite, moves);
                     if (row <= 4) { // 过河后可以左右移动
-                        pawnMoves.push([row, col - 1], [row, col + 1]);
+                        if (col - 1 >= 0) addMoveIfValid(row, col - 1, isWhite, moves);
+                        if (col + 1 < 9) addMoveIfValid(row, col + 1, isWhite, moves);
                     }
                 } else {
                     // 黑方向下移动
-                    pawnMoves.push([row + 1, col]);
+                    if (row + 1 < 10) addMoveIfValid(row + 1, col, isWhite, moves);
                     if (row >= 5) { // 过河后可以左右移动
-                        pawnMoves.push([row, col - 1], [row, col + 1]);
+                        if (col - 1 >= 0) addMoveIfValid(row, col - 1, isWhite, moves);
+                        if (col + 1 < 9) addMoveIfValid(row, col + 1, isWhite, moves);
                     }
                 }
-                
-                pawnMoves.forEach(([r, c]) => {
-                    if (r >= 0 && r < 10 && c >= 0 && c < 9) {
-                        addMoveIfValid(r, c, isWhite, moves);
-                    }
-                });
                 break;
         }
         return moves;
@@ -960,7 +977,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 turnIndicator.style.background = gameState.currentPlayer ? 'white' : 'black';
 
                 // 如果是人机对战且轮到AI，则触发AI移动
-                if (gameState.gameMode === 'pvc' && !gameState.currentPlayer && !gameState.gameOver) {
+                // 轮到 AI 执子的一方走棋（P5：AI 可执白或执黑）
+                if (isAISide(gameState.currentPlayer) && !gameState.gameOver) {
                     setTimeout(makeAIMove, 500);
                 }
             }
@@ -1047,8 +1065,8 @@ document.addEventListener('DOMContentLoaded', () => {
         
         statusText.textContent = `已设置为${getDifficultyName(difficulty)}难度`;
         setTimeout(() => {
-            if (!gameState.aiThinking && !gameState.currentPlayer && gameState.gameMode === 'pvc') {
-                statusText.textContent = '黑方回合，请走棋';
+            if (!gameState.aiThinking && isAISide(gameState.currentPlayer)) {
+                statusText.textContent = `${gameState.currentPlayer ? '白方' : '黑方'}回合，请走棋`;
             }
         }, 1000);
     }
@@ -1059,71 +1077,109 @@ document.addEventListener('DOMContentLoaded', () => {
     // AI
 
     // ============ Zobrist 哈希基础设施 ============
-    // 用 BigInt 实现 64 位键。14 = 7 种棋子类型 × 2 种颜色。
-    // 棋子 [type, isWhite] 映射到索引 type * 2 + (isWhite ? 1 : 0)。
+    // P5：由 BigInt 改为 int32 双键（hi/lo 两个 32 位整数模拟 64 位）。
+    // 微基准：BigInt XOR 比 int32 XOR 慢约 5 倍，而 make/unmake 每步都要做 3-4 次哈希。
+    // 14 = 7 种棋子类型 × 2 种颜色。棋子 [type, isWhite] 映射到索引 type * 2 + (isWhite ? 1 : 0)。
     // 注意：键在 findBestMove 内部维护，搜索开始时从棋盘全量重算，
-    // 搜索结束后 currentZobristKey 不再被信任（避免污染 UI 路径）。
+    // 搜索结束后不被信任（避免污染 UI 路径）。
     const ZOBRIST_PIECE_STATES = 14;
-    const zobristTable = Array.from({ length: 10 }, () =>
-        Array.from({ length: 9 }, () =>
-            Array.from({ length: ZOBRIST_PIECE_STATES }, () => {
-            // 64 位随机数（BigInt）。用两段 32 位拼装保证位宽。
-            // 注意：BigInt 不支持 >>> 无符号右移，用 0xFFFFFFFF 掩码截到 32 位非负值。
-            const lo = BigInt(Math.floor(Math.random() * 0x100000000)) & 0xFFFFFFFFn;
-            const hi = BigInt(Math.floor(Math.random() * 0x100000000)) & 0xFFFFFFFFn;
-                return (hi << 32n) | lo;
-            })
-        )
-    );
-    const zobristBlackToMove = ((BigInt(Math.floor(Math.random() * 0x100000000)) << 32n) |
-        BigInt(Math.floor(Math.random() * 0x100000000)));
+    const zobristPieceHi = Array.from({ length: 10 }, () =>
+        Array.from({ length: 9 }, () => new Array(ZOBRIST_PIECE_STATES)));
+    const zobristPieceLo = Array.from({ length: 10 }, () =>
+        Array.from({ length: 9 }, () => new Array(ZOBRIST_PIECE_STATES)));
+    for (let zr = 0; zr < 10; zr++) {
+        for (let zc = 0; zc < 9; zc++) {
+            for (let zs = 0; zs < ZOBRIST_PIECE_STATES; zs++) {
+                zobristPieceHi[zr][zc][zs] = (Math.random() * 0x100000000) | 0;
+                zobristPieceLo[zr][zc][zs] = (Math.random() * 0x100000000) | 0;
+            }
+        }
+    }
+    // 黑方行棋标记键（含轮次的完整键 = 棋子键 XOR 轮次键，仅黑方行棋时纳入）
+    const zobristTurnHi = (Math.random() * 0x100000000) | 0;
+    const zobristTurnLo = (Math.random() * 0x100000000) | 0;
 
-    // 棋子到 zobristTable 第三维索引的映射
+    // 棋子到 zobrist 第三维索引的映射
     function zobristPieceIndex(piece) {
-        // piece = [type, isWhite]
         return piece[0] * 2 + (piece[1] ? 1 : 0);
     }
 
-    // 当前搜索局面的 Zobrist 键（仅在 findBestMove 搜索期间有效）
-    let currentZobristKey = 0n;
+    // 两个 int32 组合成 ≤53 位 Number 键（取 hi 的高 21 位 + lo 全 32 位）。
+    // Number 精确整数范围 2^53：30 万条目下碰撞概率 ~n²/2^54 ≈ 5e-6，可忽略。
+    function combineKey(hi, lo) {
+        return ((hi >>> 11) * 4294967296) + (lo >>> 0);
+    }
 
-    // 搜索专用王位置缓存（仅在 findBestMove 搜索期间有效，消除 wouldBeInCheck/isInCheck 的全盘找王）
-    let searchKingPos = { white: { row: 0, col: 0 }, black: { row: 0, col: 0 } };
+    // 当前搜索局面的完整键 hi/lo 与组合键（仅在 findBestMove 搜索期间有效）
+    let currentZobristHi = 0, currentZobristLo = 0, currentZobristKey = 0;
+    // board-only 键 hi/lo 与组合键（不含轮次——与游戏"三次重复局面判和"口径一致：
+    // 游戏内重复计数只比较棋盘内容，不比较行棋方）
+    let currentBoardHi = 0, currentBoardLo = 0, currentBoardKey = 0;
 
     // 从任意棋盘快照全量计算 board-only Zobrist 键（不含轮次）。
     // 用于重复局面检测（与游戏重复判和口径一致：只比较棋盘内容）。
     function computeBoardKeyFromBoard(board) {
-        let key = 0n;
+        let hi = 0, lo = 0;
         for (let row = 0; row < 10; row++) {
             for (let col = 0; col < 9; col++) {
                 const piece = board[row][col];
                 if (piece) {
-                    key ^= zobristTable[row][col][zobristPieceIndex(piece)];
+                    const idx = zobristPieceIndex(piece);
+                    hi ^= zobristPieceHi[row][col][idx];
+                    lo ^= zobristPieceLo[row][col][idx];
                 }
             }
         }
-        return key;
+        return combineKey(hi, lo);
     }
 
-    // 从当前棋盘全量计算 Zobrist 键。
-    // isBlackToMove: 当前是否黑方走棋，决定是否纳入 zobristBlackToMove（默认 true）。
-    // 搜索根节点默认为黑方(AI)走，每次 makeAIMoveInternal 后轮次翻转。
-    function computeZobristKey(isBlackToMove = true) {
-        let key = computeBoardKeyFromBoard(gameState.board);
-        if (isBlackToMove) key ^= zobristBlackToMove;
-        return key;
+    // 从当前棋盘全量计算 Zobrist 键（写入模块级缓存变量）。
+    // isBlackToMove: 当前是否黑方走棋，决定是否纳入轮次键（默认 true）。
+    function computeZobristKeys(isBlackToMove = true) {
+        let hi = 0, lo = 0;
+        const board = gameState.board;
+        for (let row = 0; row < 10; row++) {
+            for (let col = 0; col < 9; col++) {
+                const piece = board[row][col];
+                if (piece) {
+                    const idx = zobristPieceIndex(piece);
+                    hi ^= zobristPieceHi[row][col][idx];
+                    lo ^= zobristPieceLo[row][col][idx];
+                }
+            }
+        }
+        currentBoardHi = hi;
+        currentBoardLo = lo;
+        currentBoardKey = combineKey(hi, lo);
+        if (isBlackToMove) {
+            currentZobristHi = hi ^ zobristTurnHi;
+            currentZobristLo = lo ^ zobristTurnLo;
+        } else {
+            currentZobristHi = hi;
+            currentZobristLo = lo;
+        }
+        currentZobristKey = combineKey(currentZobristHi, currentZobristLo);
     }
 
     // ============ Transposition Table（置换表） ============
     const TT_EXACT = 0;       // 节点值是精确的（在 (alpha, beta) 之间）
     const TT_LOWER_BOUND = 1; // 下界（来自 fail-high，即 value >= beta）
     const TT_UPPER_BOUND = 2; // 上界（来自 fail-low，即 value <= alpha）
-    const TT_MAX_SIZE = 200000; // P4：深层搜索（depth 6）节点量大，加大容量减少清表次数
+    const TT_MAX_SIZE = 300000; // P5：TT 跨回合保留 + 旧代淘汰，不再每回合整体清空
     const transpositionTable = new Map();
+    // 代次标记：每次 findBestMove 递增。满表时优先淘汰旧代条目（保留本回合已算好的）。
+    let ttGeneration = 0;
 
     function ttStore(key, depth, flag, value, bestMove, ply) {
         if (transpositionTable.size >= TT_MAX_SIZE) {
-            transpositionTable.clear();
+            // 淘汰上一代及更旧条目至半容量；若全是本代条目则退回整体清空
+            for (const [k, e] of transpositionTable) {
+                if (e.gen !== ttGeneration) transpositionTable.delete(k);
+                if (transpositionTable.size <= (TT_MAX_SIZE >> 1)) break;
+            }
+            if (transpositionTable.size >= TT_MAX_SIZE) {
+                transpositionTable.clear();
+            }
         }
         // mate 分数换算为"距本节点"口径存入（值 + ply / -MATE 侧值 - ply），
         // probe 时再按当前 ply 换算回去，保证同一局面在不同 ply 命中时 mate 距离正确
@@ -1132,27 +1188,29 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (value < -MATE_BOUND) {
             value -= ply;
         }
-        transpositionTable.set(key, { depth, flag, value, bestMove });
+        transpositionTable.set(key, { gen: ttGeneration, depth, flag, value, bestMove });
     }
 
     function ttProbe(key) {
         return transpositionTable.get(key);
     }
 
-    function ttClear() {
-        transpositionTable.clear();
-    }
-
     // ============ 杀手走法 + 历史启发 ============
     // killerMoves[ply][2]：每个 ply 层最多记两个引发剪枝的非吃子走法。
     // historyTable[fromIndex][toIndex]：累计历史得分，fromIndex/toIndex = row*9+col。
+    // P5：两表跨回合保留（只是排序启发式，不影响正确性），历史得分每回合衰减一半。
     const MAX_SEARCH_PLY = 64;
-    let killerMoves = [];
-    let historyTable = null;
+    let killerMoves = Array.from({ length: MAX_SEARCH_PLY }, () => [null, null]);
+    let historyTable = Array.from({ length: 90 }, () => new Array(90).fill(0));
 
     function initHeuristics() {
-        killerMoves = Array.from({ length: MAX_SEARCH_PLY }, () => [null, null]);
-        historyTable = Array.from({ length: 90 }, () => new Array(90).fill(0));
+        // 历史得分衰减一半：保留跨回合的排序经验，同时防止旧分数无限累积
+        for (let i = 0; i < 90; i++) {
+            const row = historyTable[i];
+            for (let j = 0; j < 90; j++) {
+                if (row[j] > 0) row[j] >>= 1;
+            }
+        }
     }
 
     // ============ 评估：棋子位置价值表 ============
@@ -1264,52 +1322,71 @@ document.addEventListener('DOMContentLoaded', () => {
     // 搜索超时哨兵：findBestMove 在超时时抛出，由根节点捕获
     const SEARCH_TIMEOUT = Symbol('search_timeout');
     let searchDeadline = 0;
+    // 调试/测试钩子：直接设置搜索时限（findBestMove 会覆盖它）
+    function setSearchDeadline(ms) { searchDeadline = ms; }
 
     // 将死分数（P4）：MATE - ply，ply 越小分越高 → 优先进更快将死 / 更慢被将死
     const MATE = 100000;
     const MATE_BOUND = 90000;
-    // 静态搜索 delta 剪枝余量（约 6 个兵，覆盖位置价值表造成的评估摆动幅度）
-    const DELTA_MARGIN = 6;
+    // 静态搜索 delta 剪枝余量（P5：随量纲校准调整——覆盖位置价值表摆动(≤5)
+    // 与评估噪声，确保被误剪的吃子不会真实改变局面评估）
+    const DELTA_MARGIN = 16;
 
-    // 搜索路径上的 board-only Zobrist 键栈（路径内重复检测）
+    // 搜索路径上的 board-only 组合键栈 + 集合（P5：Set 使重复检测从 O(ply) 降为 O(1)）
     const searchPathKeys = [];
-    // 对局历史中出现过的 board-only Zobrist 键（findBestMove 开始时全量重建）
+    const searchPathKeySet = new Set();
+    // 对局历史中出现过的 board-only 组合键（findBestMove 开始时全量重建）
     let gameHistoryKeys = new Set();
-    // 当前局面的 board-only Zobrist 键（不含轮次——与游戏"三次重复局面判和"的
-    // 口径一致：游戏内重复计数只比较棋盘内容，不比较行棋方）
-    let currentBoardKey = 0n;
+
+    // 搜索专用王位置缓存（仅在 findBestMove 搜索期间有效，消除 wouldBeInCheck/isInCheck 的全盘找王）。
+    // P5：王走子时直接原地改 row/col（不再新建对象，消除王移动时的分配）。
+    let searchKingPos = { white: { row: 0, col: 0 }, black: { row: 0, col: 0 } };
+
+    // 空着裁剪守护：双方"主力子"（车/马/炮/象）计数。
+    // 只剩将/士/兵的一方走空着可能被 zugzwang（困毙式被迫送将）误剪，须排除。
+    // 由 makeSearchMove/unmakeSearchMove 增量维护，initSearchContext 全量重算。
+    const nonPawnMajor = [0, 0]; // [0]=黑方, [1]=白方
+
     // 增量维护的静态分（子力 + 位置价值表，正分=对黑方/AI 有利）。
-    // 由 makeAIMoveInternal 在走子/撤销时增量更新，initSearchContext 时全量重算，
+    // 由 makeSearchMove 在走子/撤销时增量更新，initSearchContext 时全量重算，
     // 使 evaluateBoard 从 O(90) 全盘遍历降为 O(1)——静态搜索每叶子节点都要评估，
     // 这是搜索速度的主要瓶颈。一致性由 test-engine.js 保证。
     let searchScore = 0;
     // 搜索统计（调试/测试用）
     let searchStats = { nodes: 0, qnodes: 0, depth: 0, timeMs: 0, rootValue: 0 };
 
+    function pushSearchPathKey(key) {
+        searchPathKeys.push(key);
+        searchPathKeySet.add(key);
+    }
+    function popSearchPathKey() {
+        searchPathKeySet.delete(searchPathKeys.pop());
+    }
+
     // 重复局面按和棋（0）估值：
     //   - 搜索路径内重复 → 长将/长捉循环收敛为和棋，不再误判为优
     //   - 对局历史重复 → AI 优势时避免走进三次重复判和；落后时把重复当和棋资源
     function isRepetitionDraw(key) {
-        for (let i = searchPathKeys.length - 1; i >= 0; i--) {
-            if (searchPathKeys[i] === key) return true;
-        }
-        return gameHistoryKeys.has(key);
+        return searchPathKeySet.has(key) || gameHistoryKeys.has(key);
     }
 
-    function minimax(depth, alpha, beta, isMaximizing, ply) {
+    // ============ negamax 主搜索（P5：由 minimax 双分支重构而来） ============
+    // 值统一为"行棋方视角"（正 = 当前行棋方占优），一份代码支持任意执子方
+    // （AI 执黑/执白/自对弈），也消除整套 isMaximizing 分支。
+    // alpha/beta 为行棋方视角窗口。TT、mate 分数、重复估值全部采用同一视角。
+    function negamax(depth, alpha, beta, ply, isWhite) {
         searchStats.nodes++;
         // 超时检查（下沉到内部节点，避免搜一半树）
         if (Date.now() > searchDeadline) {
             throw SEARCH_TIMEOUT;
         }
 
-        const isWhite = !isMaximizing;
-        // 当前走棋方的王位置 hint（搜索期间由 makeAIMoveInternal 增量维护）
+        // 当前走棋方的王位置 hint（搜索期间由 makeSearchMove 增量维护）
         const kingPosHint = isWhite ? searchKingPos.white : searchKingPos.black;
 
         // 安全阀：将军延伸可能让 ply 超出启发式表范围，超限时静态返回
         if (ply >= MAX_SEARCH_PLY) {
-            return evaluateBoard(!isMaximizing, searchKingPos);
+            return evaluateBoard(isWhite);
         }
 
         // 重复局面按和棋处理。必须在查 TT 之前：同一局面在不同路径下的重复状态不同，
@@ -1349,11 +1426,29 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (depth <= 0) {
             // 叶子节点：进入静态搜索（只延伸吃子/应将），消除地平线效应
-            // isMaximizing=true ↔ AI(黑方,false) 走；isMaximizing=false ↔ 人(白方,true) 走
-            return quiescence(alpha, beta, isMaximizing, ply, inCheck);
+            return qsearch(alpha, beta, ply, inCheck, isWhite);
         }
 
-        searchPathKeys.push(currentBoardKey);
+        // 空着裁剪（Null Move Pruning，P5）：轮到己方却"放弃一手"——
+        // 若对方连一手都吃不住（子节点仍 fail-high），说明当前局面已远超 beta，直接剪。
+        // 条件：非被将军、深度足够、己方仍有主力子力（排除困毙式 zugzwang）、beta 非杀分。
+        // 空着不改棋盘：board-only 键不变，也不入路径栈（否则子节点会立刻"自重复"判和）。
+        if (!inCheck && depth >= 3 && beta < MATE_BOUND && beta > -MATE_BOUND &&
+            nonPawnMajor[isWhite ? 1 : 0] > 0) {
+            currentZobristHi ^= zobristTurnHi;
+            currentZobristLo ^= zobristTurnLo;
+            currentZobristKey = combineKey(currentZobristHi, currentZobristLo);
+            const nullR = depth >= 6 ? 3 : 2;
+            const nullValue = -negamax(depth - 1 - nullR, -beta, -beta + 1, ply + 1, !isWhite);
+            currentZobristHi ^= zobristTurnHi;
+            currentZobristLo ^= zobristTurnLo;
+            currentZobristKey = combineKey(currentZobristHi, currentZobristLo);
+            if (nullValue >= beta) {
+                return nullValue; // fail-soft
+            }
+        }
+
+        pushSearchPathKey(currentBoardKey);
         try {
             // 伪合法生成 + 懒合法性验证（P4）：走完之后才检查己方王安全。
             // 配合 alpha-beta 剪枝，绝大多数走法在合法性验证之前就被剪掉，
@@ -1362,46 +1457,62 @@ document.addEventListener('DOMContentLoaded', () => {
                 ply,
                 ttBestMove,
                 killers: killerMoves[ply],
-                history: historyTable,
-                isMaximizing
+                history: historyTable
             });
 
             const origAlpha = alpha, origBeta = beta;
-            let bestValue = isMaximizing ? -Infinity : Infinity;
+            let bestValue = -Infinity;
             let bestMove = null;
             let legalCount = 0;
 
             for (const move of moves) {
-                const undo = makeAIMoveInternal(move);
+                makeSearchMove(move);
                 // 懒合法性检查：走完后己方王被攻击则放弃该走法。
-                // searchKingPos 由 makeAIMoveInternal 增量维护（含走王的情况），总是与棋盘同步
+                // searchKingPos 由 makeSearchMove 增量维护（含走王的情况），总是与棋盘同步
                 if (isInCheck(isWhite, isWhite ? searchKingPos.white : searchKingPos.black)) {
-                    undo();
+                    unmakeSearchMove();
                     continue;
                 }
                 legalCount++;
 
                 let eval;
                 try {
-                    eval = minimax(depth - 1, alpha, beta, !isMaximizing, ply + 1);
+                    if (legalCount === 1) {
+                        // 第一个走法（TT/PV 走法排序置顶）：全窗口搜索
+                        eval = -negamax(depth - 1, -beta, -alpha, ply + 1, !isWhite);
+                    } else {
+                        // PVS（Principal Variation Search）零窗口试探：
+                        // 先用 (alpha, alpha+1) 廉价验证"是否值得深究"，提升才全窗重搜。
+                        // LMR（Late Move Reductions，P5）：排序靠后的安静走法先降深试探，
+                        // fail-high 再回全深度验证——靠后的走法大概率不重要。
+                        let reduce = 0;
+                        if (depth >= 3 && legalCount >= 4 && !move.captured && !inCheck) {
+                            reduce = (legalCount >= 8 && depth >= 5) ? 2 : 1;
+                        }
+                        if (reduce > 0) {
+                            eval = -negamax(depth - 1 - reduce, -alpha - 1, -alpha, ply + 1, !isWhite);
+                            if (eval > alpha) {
+                                // 降深后仍然提升：全深度验证
+                                eval = -negamax(depth - 1, -beta, -alpha, ply + 1, !isWhite);
+                            }
+                        } else {
+                            eval = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1, !isWhite);
+                            if (eval > alpha && eval < beta) {
+                                // 零窗口内提升（可能成为新最佳）：需要精确值，全窗口重搜
+                                eval = -negamax(depth - 1, -beta, -alpha, ply + 1, !isWhite);
+                            }
+                        }
+                    }
                 } finally {
-                    undo(); // 超时抛 SEARCH_TIMEOUT 时也保证棋盘/Zobrist 键还原
+                    unmakeSearchMove(); // 超时抛 SEARCH_TIMEOUT 时也保证棋盘/Zobrist 键还原
                 }
 
-                if (isMaximizing) {
-                    if (eval > bestValue) {
-                        bestValue = eval;
-                        bestMove = move;
-                    }
-                    if (eval > alpha) alpha = eval;
-                } else {
-                    if (eval < bestValue) {
-                        bestValue = eval;
-                        bestMove = move;
-                    }
-                    if (eval < beta) beta = eval;
+                if (eval > bestValue) {
+                    bestValue = eval;
+                    bestMove = move;
                 }
-                if (beta <= alpha) {
+                if (eval > alpha) alpha = eval;
+                if (alpha >= beta) {
                     // 剪枝：记录杀手走法与历史得分（仅对非吃子走法）
                     if (!move.captured) {
                         recordKillerAndHistory(move, ply);
@@ -1410,14 +1521,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
 
-            // 没有合法走法：将死/困毙（本游戏困毙同负）。mate 分数随 ply 递减
+            // 没有合法走法：将死/困毙（本游戏困毙同负）。mate 分数随 ply 递减，
+            // 行棋方视角：被将死的一方拿 -(MATE - ply)
             if (legalCount === 0) {
-                return isMaximizing ? -(MATE - ply) : (MATE - ply);
+                return -(MATE - ply);
             }
 
-            // 存置换表：根据相对 origAlpha/origBeta 判断 flag。
-            // （修复：旧版对 minimizer 用循环中已被修改的 beta 判断，
-            //   完整搜索时 bestValue === beta，会把 EXACT 误标为 LOWER_BOUND）
+            // 存置换表：根据相对 origAlpha/origBeta 判断 flag（与 P4 修复口径一致）
             let flag;
             if (bestValue <= origAlpha) {
                 flag = TT_UPPER_BOUND; // fail-low
@@ -1430,25 +1540,26 @@ document.addEventListener('DOMContentLoaded', () => {
 
             return bestValue;
         } finally {
-            searchPathKeys.pop();
+            popSearchPathKey();
         }
     }
 
-    // 静态搜索（Quiescence Search，P4）：
+    // 静态搜索（Quiescence Search，P4；P5 改为 negamax 视角）：
     // 叶子节点不再直接返回静态评估，而是继续搜索所有吃子走法直到局面"安静"。
     // 旧版会在最后一层吃子却看不见对手的回吃（地平线效应），造成严重战术盲区。
     // 被将军时不能"站住不动"，改为全宽搜索所有应将走法（无合法走法 = 将死）。
-    function quiescence(alpha, beta, isMaximizing, ply, inCheck) {
+    // P5 修复：吃子走法此前未做己方王安全过滤（主搜索的懒合法性检查没有覆盖到
+    // 静态搜索路径），被牵制棋子的吃子会搜出"送掉己方王"的伪分支（还可能引出
+    // 吃王子的怪异局面）；现在与主搜索对齐，走完后立即检查己方王安全。
+    function qsearch(alpha, beta, ply, inCheck, isWhite) {
         searchStats.qnodes++;
         if (Date.now() > searchDeadline) {
             throw SEARCH_TIMEOUT;
         }
 
-        const isWhite = !isMaximizing;
-
         // 安全阀（应将链可能包含非吃子走法，靠重复检测与 ply 上限收敛）
         if (ply >= MAX_SEARCH_PLY + 32) {
-            return evaluateBoard(!isMaximizing, searchKingPos);
+            return evaluateBoard(isWhite);
         }
 
         // 重复局面按和棋处理（长将循环在此收敛）
@@ -1456,18 +1567,18 @@ document.addEventListener('DOMContentLoaded', () => {
             return 0;
         }
 
-        searchPathKeys.push(currentBoardKey);
+        pushSearchPathKey(currentBoardKey);
         try {
             if (inCheck) {
-                // 应将：全宽搜索（与 minimax 同构，但不记杀手/历史、不查 TT）
+                // 应将：全宽搜索（与主搜索同构，但不记杀手/历史、不查 TT）
                 const moves = getAllPseudoLegalMoves(isWhite, null);
-                let bestValue = isMaximizing ? -Infinity : Infinity;
+                let bestValue = -Infinity;
                 let legalCount = 0;
 
                 for (const move of moves) {
-                    const undo = makeAIMoveInternal(move);
+                    makeSearchMove(move);
                     if (isInCheck(isWhite, isWhite ? searchKingPos.white : searchKingPos.black)) {
-                        undo();
+                        unmakeSearchMove();
                         continue;
                     }
                     legalCount++;
@@ -1477,36 +1588,26 @@ document.addEventListener('DOMContentLoaded', () => {
                         isWhite ? searchKingPos.black : searchKingPos.white);
                     let eval;
                     try {
-                        eval = quiescence(alpha, beta, !isMaximizing, ply + 1, childInCheck);
+                        eval = qsearch(-beta, -alpha, ply + 1, childInCheck, !isWhite);
                     } finally {
-                        undo();
+                        unmakeSearchMove();
                     }
 
-                    if (isMaximizing) {
-                        if (eval > bestValue) bestValue = eval;
-                        if (eval > alpha) alpha = eval;
-                    } else {
-                        if (eval < bestValue) bestValue = eval;
-                        if (eval < beta) beta = eval;
-                    }
-                    if (beta <= alpha) break;
+                    if (eval > bestValue) bestValue = eval;
+                    if (eval > alpha) alpha = eval;
+                    if (alpha >= beta) break;
                 }
 
                 if (legalCount === 0) {
-                    return isMaximizing ? -(MATE - ply) : (MATE - ply);
+                    return -(MATE - ply);
                 }
                 return bestValue;
             }
 
-            // stand-pat：当前走棋方至少可以保持现状，作为评估下界
-            const standPat = evaluateBoard(!isMaximizing, searchKingPos);
-            if (isMaximizing) {
-                if (standPat >= beta) return standPat;
-                if (standPat > alpha) alpha = standPat;
-            } else {
-                if (standPat <= alpha) return standPat;
-                if (standPat < beta) beta = standPat;
-            }
+            // stand-pat：当前走棋方至少可以保持现状，作为评估下界（行棋方视角）
+            const standPat = evaluateBoard(isWhite);
+            if (standPat >= beta) return standPat;
+            if (standPat > alpha) alpha = standPat;
             let bestValue = standPat;
 
             // 只搜吃子走法（按被吃子价值 MVV 排序）
@@ -1514,35 +1615,31 @@ document.addEventListener('DOMContentLoaded', () => {
             for (const move of captures) {
                 const victimValue = pieceValues[move.victim];
                 // delta 剪枝：即使完整吃回被吃子也追不回 alpha/beta，直接跳过
-                if (isMaximizing) {
-                    if (standPat + victimValue + DELTA_MARGIN <= alpha) continue;
-                } else if (standPat - victimValue - DELTA_MARGIN >= beta) {
+                if (standPat + victimValue + DELTA_MARGIN <= alpha) continue;
+
+                makeSearchMove(move);
+                // P5：己方王安全过滤（与主搜索懒合法性一致）
+                if (isInCheck(isWhite, isWhite ? searchKingPos.white : searchKingPos.black)) {
+                    unmakeSearchMove();
                     continue;
                 }
-
-                const undo = makeAIMoveInternal(move);
                 const childInCheck = isInCheck(!isWhite,
                     isWhite ? searchKingPos.black : searchKingPos.white);
                 let eval;
                 try {
-                    eval = quiescence(alpha, beta, !isMaximizing, ply + 1, childInCheck);
+                    eval = qsearch(-beta, -alpha, ply + 1, childInCheck, !isWhite);
                 } finally {
-                    undo();
+                    unmakeSearchMove();
                 }
 
-                if (isMaximizing) {
-                    if (eval > bestValue) bestValue = eval;
-                    if (eval > alpha) alpha = eval;
-                } else {
-                    if (eval < bestValue) bestValue = eval;
-                    if (eval < beta) beta = eval;
-                }
-                if (beta <= alpha) break;
+                if (eval > bestValue) bestValue = eval;
+                if (eval > alpha) alpha = eval;
+                if (alpha >= beta) break;
             }
 
             return bestValue;
         } finally {
-            searchPathKeys.pop();
+            popSearchPathKey();
         }
     }
 
@@ -1684,61 +1781,83 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 评估棋盘状态（确定性的——这是 TT 生效的前提，绝不能引入随机性）
-    // sideToMove: 当前要走棋的一方（true=白方/人，false=黑方/AI），用于正确计算将军加成
-    // kingPosHints（可选）: { white, black } 缓存王位置，搜索路径透传给 isInCheck 跳过全盘找王
+    // sideToMove: 当前要走棋的一方（true=白方/人，false=黑方/AI）
+    // kingPosHints（可选）: { white, black } 缓存王位置（保留参数兼容旧调用）。
     //
-    // P4：子力+位置分改为增量维护的 searchScore（makeAIMoveInternal 维护），
-    // 评估降为 O(1)；活动性项已移除——静态搜索本身消除了吃子盲区，位置因素由
-    // 位置价值表承担，而活动性每次全盘走子统计的开销曾是静态搜索的主要瓶颈。
-    function evaluateBoard(sideToMove, kingPosHints) {
-        let score = searchScore;
-
-        // 检查对方是否被将军（加成）
-        // score 为 AI（黑方）视角：白方被将军对 AI 有利(+20)，黑方被将军对 AI 不利(-20)
-        const opponent = !sideToMove;
-        const opponentHint = kingPosHints ? (opponent ? kingPosHints.white : kingPosHints.black) : null;
-        if (isInCheck(opponent, opponentHint)) {
-            score += opponent ? 20 : -20;
-        }
-
-        return score;
+    // P4：子力+位置分改为增量维护的 searchScore（makeSearchMove 维护），评估降为 O(1)。
+    // P5：返回值改为"行棋方视角"（negamax 契约，正 = 行棋方占优）。
+    // P5 清理：旧版在此处做"对方被将军 +20"加成——懒合法性验证下，搜索路径中
+    // "刚走子的一方被将军"不可能出现（走后己王被攻击的走法已被过滤），
+    // 该分支是死代码却让每个叶子节点多付一次攻击检测，已移除。
+    function evaluateBoard(sideToMove) {
+        return sideToMove ? -searchScore : searchScore;
     }
 
-    // 寻找最佳移动
-    // 内部移动函数（不改UI）
-    function makeAIMoveInternal(move) {
-        // 保存原始状态
-        const originalFromPiece = gameState.board[move.fromRow][move.fromCol];
-        const originalToPiece = gameState.board[move.toRow][move.toCol];
+    // ============ 栈式 make/unmake（P5：替代每节点分配一个撤销闭包） ============
+    // 走子时把撤销信息压入预分配帧栈（零分配），撤销时弹出还原。
+    // 维护：棋盘、完整/ board-only Zobrist 键、增量静态分、王位置缓存、主力子计数。
+    const UNDO_FRAMES_MAX = 160; // MAX_SEARCH_PLY(64) + qsearch 余量(32) + 根/NMP 富余
+    const undoFrames = new Array(UNDO_FRAMES_MAX);
+    for (let i = 0; i < UNDO_FRAMES_MAX; i++) {
+        undoFrames[i] = {
+            fromRow: 0, fromCol: 0, toRow: 0, toCol: 0,
+            moved: null, captured: null,
+            wasKing: false, kingIsWhite: false,
+            oldKingRow: 0, oldKingCol: 0,
+            deltaHi: 0, deltaLo: 0, boardDeltaHi: 0, boardDeltaLo: 0,
+            scoreDelta: 0, capturedMajorSide: -1
+        };
+    }
+    let undoStackTop = 0;
+
+    function makeSearchMove(move) {
+        if (undoStackTop >= UNDO_FRAMES_MAX) {
+            throw new Error('undo stack overflow'); // 理论不可达：ply 上限保护
+        }
+        const f = undoFrames[undoStackTop++];
+        const board = gameState.board;
+        const moved = board[move.fromRow][move.fromCol];
+        const captured = board[move.toRow][move.toCol];
+        f.fromRow = move.fromRow; f.fromCol = move.fromCol;
+        f.toRow = move.toRow; f.toCol = move.toCol;
+        f.moved = moved; f.captured = captured;
 
         // 增量维护 Zobrist 键：本次走子要 XOR 的键之和（利用 XOR 自逆，undo 时再 XOR 同一个 delta 即可还原）
-        //   - XOR 掉 from 格的走子键
-        //   - XOR 掉 to 格被吃棋子的键（若有）
-        //   - XOR 上 to 格的走子键
-        //   - XOR 轮次键（轮到对手）
-        let pieceKeyDelta = zobristTable[move.fromRow][move.fromCol][zobristPieceIndex(originalFromPiece)];
-        if (originalToPiece) {
-            pieceKeyDelta ^= zobristTable[move.toRow][move.toCol][zobristPieceIndex(originalToPiece)];
+        const movedIdx = zobristPieceIndex(moved);
+        let dHi = zobristPieceHi[move.fromRow][move.fromCol][movedIdx];
+        let dLo = zobristPieceLo[move.fromRow][move.fromCol][movedIdx];
+        if (captured) {
+            const capIdx = zobristPieceIndex(captured);
+            dHi ^= zobristPieceHi[move.toRow][move.toCol][capIdx];
+            dLo ^= zobristPieceLo[move.toRow][move.toCol][capIdx];
         }
-        pieceKeyDelta ^= zobristTable[move.toRow][move.toCol][zobristPieceIndex(originalFromPiece)];
+        dHi ^= zobristPieceHi[move.toRow][move.toCol][movedIdx];
+        dLo ^= zobristPieceLo[move.toRow][move.toCol][movedIdx];
         // 完整键 = 棋子键 + 轮次键；board-only 键（不含轮次）用于重复局面检测
-        const keyDelta = pieceKeyDelta ^ zobristBlackToMove;
+        f.deltaHi = dHi ^ zobristTurnHi;
+        f.deltaLo = dLo ^ zobristTurnLo;
+        f.boardDeltaHi = dHi;
+        f.boardDeltaLo = dLo;
 
-        // 增量维护王位置缓存：若走的是王，记住旧位置以便 undo 还原
-        const isKingMove = originalFromPiece[0] === PIECE_TYPES.KING;
-        const kingSideKey = originalFromPiece[1] ? 'white' : 'black';
-        const oldKingPos = isKingMove ? { ...searchKingPos[kingSideKey] } : null;
+        // 王位置：原地改 row/col（不新建对象），undo 从帧还原
+        f.wasKing = moved[0] === PIECE_TYPES.KING;
+        f.kingIsWhite = moved[1];
+        if (f.wasKing) {
+            const kp = f.kingIsWhite ? searchKingPos.white : searchKingPos.black;
+            f.oldKingRow = kp.row; f.oldKingCol = kp.col;
+            kp.row = move.toRow; kp.col = move.toCol;
+        }
 
         // 增量维护静态分（子力+位置价值，正分=对黑方有利）：
         //   - 移除 from 格走子的分值
         //   - 移除 to 格被吃棋子的分值（若有）
         //   - 加上走子落在 to 格后的分值
-        const fromType = originalFromPiece[0], fromWhite = originalFromPiece[1];
+        const fromType = moved[0], fromWhite = moved[1];
         let scoreDelta = fromWhite
             ? (pieceValues[fromType] + positionValues[fromType][9 - move.fromRow][move.fromCol])
             : -(pieceValues[fromType] + positionValues[fromType][move.fromRow][move.fromCol]);
-        if (originalToPiece) {
-            const toType = originalToPiece[0], toWhite = originalToPiece[1];
+        if (captured) {
+            const toType = captured[0], toWhite = captured[1];
             scoreDelta += toWhite
                 ? (pieceValues[toType] + positionValues[toType][9 - move.toRow][move.toCol])
                 : -(pieceValues[toType] + positionValues[toType][move.toRow][move.toCol]);
@@ -1746,41 +1865,65 @@ document.addEventListener('DOMContentLoaded', () => {
         scoreDelta += fromWhite
             ? -(pieceValues[fromType] + positionValues[fromType][9 - move.toRow][move.toCol])
             : (pieceValues[fromType] + positionValues[fromType][move.toRow][move.toCol]);
+        f.scoreDelta = scoreDelta;
 
-        // 执行移动
-        gameState.board[move.fromRow][move.fromCol] = null;
-        gameState.board[move.toRow][move.toCol] = originalFromPiece;
-        currentZobristKey ^= keyDelta;
-        currentBoardKey ^= pieceKeyDelta;
-        searchScore += scoreDelta;
-        if (isKingMove) {
-            searchKingPos[kingSideKey] = { row: move.toRow, col: move.toCol };
+        // 空着裁剪守护：主力子计数（被吃方 -1；走子方的子还在盘上，计数不变）
+        f.capturedMajorSide = -1;
+        if (captured && captured[0] >= PIECE_TYPES.ROOK && captured[0] <= PIECE_TYPES.BISHOP) {
+            f.capturedMajorSide = captured[1] ? 1 : 0;
+            nonPawnMajor[f.capturedMajorSide]--;
         }
 
-        // 返回一个撤销函数：棋盘、键、王位置、静态分都通过闭包捕获的旧值还原
-        return () => {
-            // 恢复原始状态
-            gameState.board[move.fromRow][move.fromCol] = originalFromPiece;
-            gameState.board[move.toRow][move.toCol] = originalToPiece;
-            currentZobristKey ^= keyDelta;
-            currentBoardKey ^= pieceKeyDelta;
-            searchScore -= scoreDelta;
-            if (isKingMove) {
-                searchKingPos[kingSideKey] = oldKingPos;
-            }
-        };
+        // 执行移动
+        board[move.fromRow][move.fromCol] = null;
+        board[move.toRow][move.toCol] = moved;
+        currentZobristHi ^= f.deltaHi;
+        currentZobristLo ^= f.deltaLo;
+        currentZobristKey = combineKey(currentZobristHi, currentZobristLo);
+        currentBoardHi ^= f.boardDeltaHi;
+        currentBoardLo ^= f.boardDeltaLo;
+        currentBoardKey = combineKey(currentBoardHi, currentBoardLo);
+        searchScore += scoreDelta;
+    }
+
+    function unmakeSearchMove() {
+        const f = undoFrames[--undoStackTop];
+        const board = gameState.board;
+        board[f.fromRow][f.fromCol] = f.moved;
+        board[f.toRow][f.toCol] = f.captured;
+        currentZobristHi ^= f.deltaHi;
+        currentZobristLo ^= f.deltaLo;
+        currentZobristKey = combineKey(currentZobristHi, currentZobristLo);
+        currentBoardHi ^= f.boardDeltaHi;
+        currentBoardLo ^= f.boardDeltaLo;
+        currentBoardKey = combineKey(currentBoardHi, currentBoardLo);
+        searchScore -= f.scoreDelta;
+        if (f.wasKing) {
+            const kp = f.kingIsWhite ? searchKingPos.white : searchKingPos.black;
+            kp.row = f.oldKingRow; kp.col = f.oldKingCol;
+        }
+        if (f.capturedMajorSide >= 0) {
+            nonPawnMajor[f.capturedMajorSide]++;
+        }
+    }
+
+    // 兼容 API（test-engine.js 契约）：走子并返回撤销闭包（测试按 LIFO 顺序使用）
+    function makeAIMoveInternal(move) {
+        makeSearchMove(move);
+        return function undo() { unmakeSearchMove(); };
     }
 
     // 初始化搜索上下文（每次 findBestMove 开始时调用）：
-    // Zobrist 键（完整 + board-only）、置换表、启发式表、王位置缓存、对局历史重复键
+    // Zobrist 键（完整 + board-only）、TT 代次、启发式表衰减、王位置缓存、
+    // 主力子计数、对局历史重复键。
+    // P5：TT 与杀手/历史表跨回合保留（TT 用代次标记淘汰旧条目）。
     function initSearchContext() {
-        currentZobristKey = computeZobristKey(); // 根节点为 AI（黑方）走棋
-        currentBoardKey = computeBoardKeyFromBoard(gameState.board);
+        computeZobristKeys(); // 默认按黑方行棋；执白搜索时由 findBestMove 翻转轮次键
         searchScore = computeStaticScore(gameState.board);
-        ttClear(); // 清掉上一回合的 TT 条目（跨回合不复用，但同一次 findBestMove 内的迭代加深复用）
-        initHeuristics();
+        ttGeneration++; // 上一回合条目降为旧代：满表时优先淘汰，本回合内持续复用
+        initHeuristics(); // 历史得分衰减一半（杀手/历史表跨回合保留）
 
-        // 初始化王位置缓存（搜索开始时全盘找一次，后续由 makeAIMoveInternal 增量维护）
+        // 初始化王位置缓存（搜索开始时全盘找一次，后续由 makeSearchMove 增量维护）
         searchKingPos.white = null;
         searchKingPos.black = null;
         for (let row = 0; row < 10; row++) {
@@ -1793,6 +1936,18 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         }
 
+        // 主力子计数（空着裁剪守护）：车/马/炮/象
+        nonPawnMajor[0] = 0;
+        nonPawnMajor[1] = 0;
+        for (let row = 0; row < 10; row++) {
+            for (let col = 0; col < 9; col++) {
+                const piece = gameState.board[row][col];
+                if (piece && piece[0] >= PIECE_TYPES.ROOK && piece[0] <= PIECE_TYPES.BISHOP) {
+                    nonPawnMajor[piece[1] ? 1 : 0]++;
+                }
+            }
+        }
+
         // 对局历史中出现过的局面（board-only 口径），供搜索内重复判和检测
         gameHistoryKeys = new Set();
         for (const snap of gameState.boardHistory) {
@@ -1800,7 +1955,59 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         searchPathKeys.length = 0;
+        searchPathKeySet.clear();
+        undoStackTop = 0;
         searchStats = { nodes: 0, qnodes: 0, depth: 0, timeMs: 0, rootValue: 0 };
+    }
+
+    // ============ 开局多样性（P5） ============
+    // 引擎完全确定性：同一难度、同一开局序列下 AI 每局走出完全相同的棋。
+    // 在 AI 每局的前两手（boardHistory ≤ 3），用浅层全窗扫描取"接近最优"的
+    // 走法池，随机挑选其一——对局有变化而不明显损失棋力（池内分差 ≤ 约 0.5 兵）。
+    const OPENING_DIVERSITY_MARGIN = 1.5; // 与最优分值的最大允许差距
+    const OPENING_DIVERSITY_POOL = 4;     // 候选池上限（取分值最高的前几个）
+    const OPENING_DIVERSITY_MIN_PIECES = 24; // 子力数守卫：低于此值视为非开局形态，不随机化
+
+    function pickDiverseOpeningMove(rootIsWhite) {
+        try {
+            // 扫描独享时限（扫描本身极浅，一般远小于此限）
+            const savedDeadline = searchDeadline;
+            searchDeadline = Math.min(savedDeadline, Date.now() + 1500);
+            try {
+                const moves = getAllPseudoLegalMoves(rootIsWhite, null);
+                const scored = [];
+                for (const move of moves) {
+                    makeSearchMove(move);
+                    if (isInCheck(rootIsWhite,
+                            rootIsWhite ? searchKingPos.white : searchKingPos.black)) {
+                        unmakeSearchMove();
+                        continue;
+                    }
+                    let value;
+                    try {
+                        // 深度 2 全窗：根走法 + 对手应对（含静态搜索，无吃子盲区）
+                        value = -negamax(1, -Infinity, Infinity, 1, !rootIsWhite);
+                    } finally {
+                        unmakeSearchMove();
+                    }
+                    scored.push({ move, value });
+                }
+                if (!scored.length) return null;
+                let best = -Infinity;
+                for (const s of scored) if (s.value > best) best = s.value;
+                const pool = scored
+                    .filter(s => s.value >= best - OPENING_DIVERSITY_MARGIN)
+                    .sort((a, b) => b.value - a.value)
+                    .slice(0, OPENING_DIVERSITY_POOL);
+                if (pool.length <= 1) return null;
+                return pool[Math.floor(Math.random() * pool.length)];
+            } finally {
+                searchDeadline = savedDeadline;
+            }
+        } catch (e) {
+            if (e === SEARCH_TIMEOUT) return null; // 扫描超时：退回主搜索结果
+            throw e;
+        }
     }
 
     function findBestMove() {
@@ -1808,7 +2015,15 @@ document.addEventListener('DOMContentLoaded', () => {
         const maxTime = 5000; // 限制搜索时间为5秒
         const maxDepth = gameState.aiDepths[gameState.aiDifficulty];
 
+        // P5：negamax 化后根节点可以是任意执子方（AI 执黑/执白/自对弈均可）
+        const rootIsWhite = gameState.currentPlayer;
         initSearchContext();
+        if (rootIsWhite) {
+            // initSearchContext 默认按"黑方行棋"组装键；白方行棋时翻转轮次键
+            currentZobristHi ^= zobristTurnHi;
+            currentZobristLo ^= zobristTurnLo;
+            currentZobristKey = combineKey(currentZobristHi, currentZobristLo);
+        }
         searchDeadline = startTime + maxTime;
 
         let depth = 1;
@@ -1819,44 +2034,79 @@ document.addEventListener('DOMContentLoaded', () => {
             let currentBestMove = null;
             let currentBestValue = -Infinity;
             let anyLegal = false;
+            let passWindowFull = true; // 当前 pass 是否全窗口（超时部分结果的可信前提）
 
             try {
                 // 根节点走法也用启发式排序（TT bestMove 优先，便于深层搜索尽早命中）
-                // 根节点为 AI（黑方）走棋，走法为伪合法生成，懒合法性验证在循环内
-                const moves = getAllPseudoLegalMoves(gameState.currentPlayer, {
+                const moves = getAllPseudoLegalMoves(rootIsWhite, {
                     ply: 0,
                     ttBestMove: bestMove, // 以上一轮迭代的最佳走法作为 PV
                     killers: killerMoves[0],
-                    history: historyTable,
-                    isMaximizing: true
+                    history: historyTable
                 });
 
-                for (const move of moves) {
-                    const undo = makeAIMoveInternal(move);
-                    // 根节点懒合法性检查
-                    if (isInCheck(gameState.currentPlayer,
-                            gameState.currentPlayer ? searchKingPos.white : searchKingPos.black)) {
-                        undo();
-                        continue;
-                    }
-                    anyLegal = true;
-                    let value;
-                    try {
-                        // AI（黑方，最大化方）走完后轮到对手（白方，最小化方），故 isMaximizing=false
-                        value = minimax(depth - 1, -Infinity, Infinity, false, 1);
-                    } finally {
-                        undo(); // 超时抛 SEARCH_TIMEOUT 时也保证棋盘/Zobrist 键还原
+                // Aspiration window（P5）：以上一层分值为中心的小窗口起步，miss 后全窗重搜。
+                // 深度 1、尚无上轮结果、杀分附近时直接全窗。
+                let aspAlpha = -Infinity, aspBeta = Infinity;
+                if (depth >= 2 && bestMove && Math.abs(bestValue) < MATE_BOUND) {
+                    aspAlpha = bestValue - 1;
+                    aspBeta = bestValue + 1;
+                }
+
+                for (;;) {
+                    passWindowFull = aspAlpha === -Infinity;
+                    currentBestMove = null;
+                    currentBestValue = -Infinity;
+                    anyLegal = false;
+                    let alpha = aspAlpha, beta = aspBeta;
+
+                    for (const move of moves) {
+                        makeSearchMove(move);
+                        // 根节点懒合法性检查
+                        if (isInCheck(rootIsWhite,
+                                rootIsWhite ? searchKingPos.white : searchKingPos.black)) {
+                            unmakeSearchMove();
+                            continue;
+                        }
+                        anyLegal = true;
+                        let value;
+                        try {
+                            if (currentBestMove === null) {
+                                // 第一个合法走法：全窗口
+                                value = -negamax(depth - 1, -beta, -alpha, 1, !rootIsWhite);
+                            } else {
+                                // 根节点 PVS：零窗口试探，窗口内提升才全窗重搜
+                                value = -negamax(depth - 1, -alpha - 1, -alpha, 1, !rootIsWhite);
+                                if (value > alpha && value < beta) {
+                                    value = -negamax(depth - 1, -beta, -alpha, 1, !rootIsWhite);
+                                }
+                            }
+                        } finally {
+                            unmakeSearchMove(); // 超时抛 SEARCH_TIMEOUT 时也保证棋盘/Zobrist 键还原
+                        }
+
+                        if (value > currentBestValue) {
+                            currentBestValue = value;
+                            currentBestMove = move;
+                        }
+                        if (value > alpha) alpha = value;
                     }
 
-                    if (value > currentBestValue) {
-                        currentBestValue = value;
-                        currentBestMove = move;
+                    if (!anyLegal) break; // 根节点无合法走法：已被将死/困毙
+
+                    // aspiration miss（fail-low 全部低于下界 / fail-high 越上界）：全窗重搜一次
+                    if (!passWindowFull &&
+                        (currentBestValue <= aspAlpha || alpha >= aspBeta)) {
+                        aspAlpha = -Infinity;
+                        aspBeta = Infinity;
+                        continue;
                     }
+                    break;
                 }
 
                 if (!anyLegal) break; // 根节点无合法走法：已被将死/困毙
 
-                // 本层完整搜完，更新 bestMove（跨迭代复用 TT 与 PV，不清表）
+                // 本层完整搜完，更新 bestMove（跨迭代复用 TT 与 PV）
                 bestMove = currentBestMove;
                 bestValue = currentBestValue;
                 searchStats.depth = depth;
@@ -1865,16 +2115,38 @@ document.addEventListener('DOMContentLoaded', () => {
             } catch (e) {
                 if (e === SEARCH_TIMEOUT) {
                     // 超时打断。本轮根走法按启发式排序（上一轮最佳置顶），
-                    // 只要已完整搜完至少一个根走法，其值就是真实的本层深度值，
-                    // 且后续走法只有搜出更高值才会替换——采用部分结果不劣于上一层完整结果。
-                    // 若一个根走法都没搜完（currentBestMove 为空），才保留上一层完整结果。
-                    if (currentBestMove !== null) {
+                    // 只要已完整搜完至少一个根走法（且当前 pass 为全窗口），
+                    // 其值就是真实的本层深度值，且后续走法只有搜出更高值才会替换——
+                    // 采用部分结果不劣于上一层完整结果。
+                    // aspiration 窗口下的部分结果只是窗口边界值（可能失真），不采用，
+                    // 保留上一层完整结果。
+                    if (passWindowFull && currentBestMove !== null) {
                         bestMove = currentBestMove;
                         bestValue = currentBestValue;
                     }
                     break;
                 }
                 throw e; // 真实异常重新抛出
+            }
+        }
+
+        // P5：开局多样性——仅 AI 每局前两手且盘面子力充足时启用。
+        // 子力数守卫排除战术局面（测试用残局、对杀形态等）：
+        // 这类局面常有多个等值胜着（将死/困毙同分），随机化会替换掉关键胜着的确定性。
+        if (bestMove && gameState.boardHistory.length <= 3) {
+            let pieceCount = 0;
+            const countBoard = gameState.board;
+            for (let r = 0; r < 10 && pieceCount < OPENING_DIVERSITY_MIN_PIECES; r++) {
+                for (let c = 0; c < 9; c++) {
+                    if (countBoard[r][c]) pieceCount++;
+                }
+            }
+            if (pieceCount >= OPENING_DIVERSITY_MIN_PIECES) {
+                const diverse = pickDiverseOpeningMove(rootIsWhite);
+                if (diverse) {
+                    bestMove = diverse.move;
+                    bestValue = diverse.value;
+                }
             }
         }
 
@@ -1906,9 +2178,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 使用新的数据结构执行移动
                 movePiece(bestMove.fromRow, bestMove.fromCol, bestMove.toRow, bestMove.toCol);
             } else {
-                // AI无合法移动，说明被将死或困毙，游戏结束
+                // AI无合法移动，说明被将死或困毙，游戏结束（P5：AI 可执白或执黑，胜利方随之变化）
                 gameState.gameOver = true;
-                statusText.innerHTML = `<span style="color:gold;font-weight:bold;">白方胜利！</span>`;
+                statusText.innerHTML = `<span style="color:gold;font-weight:bold;">${gameState.aiColor === 'white' ? '黑方胜利！' : '白方胜利！'}</span>`;
                 currentPlayerText.textContent = '游戏结束';
                 turnIndicator.style.background = 'transparent';
                 gameState.aiThinking = false;
@@ -1936,6 +2208,8 @@ document.addEventListener('DOMContentLoaded', () => {
         isPlayerMated,
         getAllPseudoLegalMoves,
         evaluateBoard,
+        negamax, // P5：调试/测试用（negamax 化后暴露主搜索引擎）
+        setSearchDeadline,
         isRepetitionDraw,
         computeBoardKeyFromBoard,
         computeStaticScore,

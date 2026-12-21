@@ -154,18 +154,22 @@ function refCanAdvisorAttack(r1, c1, isWhite, r2, c2) {
 
 function refCanKingAttack(r1, c1, isWhite, r2, c2) {
     const board = E.gameState.board;
+    // 飞将优先判定（P5 修正）：与敌方将帅同列且中间无子（含相邻）即构成攻击——
+    // 游戏规则里王可沿列飞吃对方王，对脸局面非法。
+    // 旧版先走"贴身走法"分支并对九宫外目标直接 return false，
+    // 导致相邻对脸（如黑王(8,4)、白王(9,4)）被漏判，反向射线版（P4）无此问题。
+    if (c1 === c2 && r1 !== r2) {
+        const target = board[r2][c2];
+        if (target && target[0] === T.KING && target[1] !== isWhite) {
+            return refIsPathClear(r1, c1, r2, c2);
+        }
+    }
     const dr = Math.abs(r2 - r1), dc = Math.abs(c2 - c1);
     if (dr + dc === 1) {
         if (r2 < 0 || r2 >= 10 || c2 < 3 || c2 > 5) return false;
         if (isWhite && r2 < 7) return false;
         if (!isWhite && r2 > 2) return false;
         return true;
-    }
-    if (c1 === c2 && r1 !== r2) {
-        const target = board[r2][c2];
-        if (target && target[0] === T.KING && target[1] !== isWhite) {
-            return refIsPathClear(r1, c1, r2, c2);
-        }
     }
     return false;
 }
@@ -430,10 +434,12 @@ console.log('== 测试 3：增量静态分（searchScore）与全量计算一致
 }
 
 // =====================================================================
-console.log('== 测试 4：战术 —— 一步将死（双车闷杀） ==');
+console.log('== 测试 4：战术 —— 一步取胜（将杀/困毙，双车闷杀局面） ==');
 {
-    // 白帅(9,4)孤立无援；黑车 B(8,0) 封锁第 8 行，黑车 A(6,7) 走到 (9,7) 沿第 9 行将杀。
-    // 唯一杀着：R(6,7)->(9,7)。
+    // 白帅(9,4)孤立无援，黑双车。本游戏"困毙同负"，本局面有三步等值即时胜着：
+    //   R(6,7)->(9,7) 将死；R(6,7)->(6,5) 与 R(8,0)->(8,5) 困毙（白王无路且未被将军）。
+    // 三者分值同为 MATE-1，引擎取其一即正确
+    // （P5：断言从"唯一杀着"放宽为"任一即时胜着"，走法排序变化不应导致误报）。
     const b = emptyBoard();
     b[9][4] = [T.KING, true];
     b[0][3] = [T.KING, false];
@@ -444,13 +450,21 @@ console.log('== 测试 4：战术 —— 一步将死（双车闷杀） ==');
     const before = JSON.stringify(b);
     const mv = E.findBestMove();
     const stats = E.getStats();
-    assert(mv && mv.fromRow === 6 && mv.fromCol === 7 && mv.toRow === 9 && mv.toCol === 7,
-        `应找到将杀 R(6,7)->(9,7)，实际=${JSON.stringify(mv)}`);
+    const wins = [[6, 7, 9, 7], [6, 7, 6, 5], [8, 0, 8, 5]];
+    assert(mv && wins.some(w => mv.fromRow === w[0] && mv.fromCol === w[1] &&
+        mv.toRow === w[2] && mv.toCol === w[3]),
+        `应找到即时胜着（将死 R(6,7)->(9,7) 或困毙 R(6,7)->(6,5) / R(8,0)->(8,5)），实际=${JSON.stringify(mv)}`);
+    // 胜着语义验证：走子后白方无合法走法（将死或困毙）
+    if (mv) {
+        const undo = E.makeAIMoveInternal(mv);
+        assert(E.isPlayerMated(true), '走子后白方应无合法走法（将死或困毙）');
+        undo();
+    }
     assert(stats.rootValue >= E.MATE_BOUND,
-        `将杀分值应 >= ${E.MATE_BOUND}，实际=${stats.rootValue}`);
+        `胜着分值应 >= ${E.MATE_BOUND}，实际=${stats.rootValue}`);
     assert(JSON.stringify(b) === before, '搜索后棋盘必须完全还原');
     assert(E.gameState.currentPlayer === false, '搜索后行棋方必须不变');
-    console.log(`  将杀分值=${stats.rootValue}, 深度=${stats.depth}, 节点=${stats.nodes}, ` +
+    console.log(`  取胜分值=${stats.rootValue}, 深度=${stats.depth}, 节点=${stats.nodes}, ` +
         `静态节点=${stats.qnodes}, 耗时=${stats.timeMs}ms`);
 }
 

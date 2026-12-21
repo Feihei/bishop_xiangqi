@@ -1,1 +1,8 @@
 CODE_REVIEW.md
+
+.zwork/
+.box-agent*/
+
+# AI 自对弈测试运行产物（可由 node ai-vs-ai.js 重新生成）
+ai-vs-ai-progress-*.jsonl
+ai-vs-ai-results-*.json
