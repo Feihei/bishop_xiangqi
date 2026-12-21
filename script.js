@@ -50,7 +50,7 @@ const gameState = {
     // 车 4/27≈15%、马 3/12=25%、炮 4/13.5≈30%、象 5/12≈42%、士 3/6=50%、兵 5/3≈167%
     // （兵冲到底线附近位置分高于本值属于刻意设计：兵的价值随推进大幅增长）。
     const pieceValues = [
-        300,    // KING（王不会被吃，此值只影响 MVV-LVA 排序与 delta 剪枝）
+        300,    // KING（王不会被吃，此值只影响 SEE 排序与 delta 剪枝）
         27,     // ROOK
         12,     // KNIGHT
         13.5,   // CANNON
@@ -1663,9 +1663,10 @@ const gameState = {
             // 只搜吃子走法（按被吃子价值 MVV 排序）
             const captures = getAllCaptures(isWhite);
             for (const move of captures) {
-                const victimValue = pieceValues[move.victim];
-                // delta 剪枝：即使完整吃回被吃子也追不回 alpha/beta，直接跳过
-                if (standPat + victimValue + DELTA_MARGIN <= alpha) continue;
+                // delta 剪枝（P6：改用 SEE 净收益替代被吃子毛值）：
+                // 即使按交换净收益补回也追不回 alpha/beta，直接跳过——
+                // SEE 精确于毛值，亏本交换会被更早剪掉，同时减少战术性交换的误剪
+                if (standPat + move.see + DELTA_MARGIN <= alpha) continue;
 
                 makeSearchMove(move);
                 // P5：己方王安全过滤（与主搜索懒合法性一致）
@@ -1751,7 +1752,220 @@ const gameState = {
         return moves;
     }
 
-    // 生成某方全部吃子走法（静态搜索专用），按被吃子价值降序（MVV）
+    // ============ SEE 静态交换评估（P6：替代 MVV-LVA 排序与吃子 delta 剪枝） ============
+    // 模拟目标格上的连续互吃（swap-off）：双方轮流以最小价值攻击者吃回，
+    // 用 negamax 还原"任一方可随时停手"，返回发起吃子方的净子力收益：
+    //   >0 赢得子力 / =0 等价交换 / <0 亏本交换。
+    // 与 MVV-LVA 的区别：MVV-LVA 只看"谁吃谁"，SEE 会算完整个交换序列——
+    // 送到对方炮口的"高值吃低值"会被正确判为亏本并降级。
+    // 实现要点：
+    //   - 攻击者识别复用 isSquareAttacked 的反向射线语义（车/炮/象/马/士/将/兵 + 飞将例外），
+    //     需保持一致否则排序与合法性判定脱节；
+    //   - SEE_REMOVED 标记交换中腾空的格子（from 与各轮攻击者原位），
+    //     使车/炮/象的 X-ray 暴露与炮架变化在交换过程中被正确重算；
+    //   - 王占据目标格后交换终止（王不可被吃）；飞将攻击仅当目标格是防守方王，
+    //     此时循环早已终止，故攻击者扫描中忽略飞将分支；
+    //   - 忽略牵制（pin）——简单 SEE 的通用做法，合法性由懒验证兜底。
+    const SEE_REMOVED = new Uint8Array(90); // 1 = 该格已在虚拟交换中腾空
+    const SEE_TOUCHED = new Int32Array(24); // 本轮 SEE 触碰过的格子（结束后精确恢复，避免 fill(0)）
+    const SEE_GAINS = new Float64Array(32); // 交换收益序列（复用，避免每节点分配）
+    const KING_VALUE = pieceValues[PIECE_TYPES.KING];
+    const SEE_NONE = -1; // 无攻击者
+
+    // 从 to 格向外反扫，找 attackerWhite 方价值最小的攻击者，按价值升序探测以尽早返回。
+    // removed 格视为空（交换中已被"吃掉/起飞"）。
+    // 返回打包整数 sq * 8 + type（sq = row*9+col），无攻击者返回 SEE_NONE（零分配热路径）。
+    function seeLeastValuableAttacker(toRow, toCol, attackerWhite) {
+        const board = gameState.board;
+        const removed = SEE_REMOVED;
+        const P = PIECE_TYPES;
+        let r, c, piece;
+
+        // ---- 兵/卒（3）：攻击方前向一格，或攻击方过河后的左右贴身 ----
+        r = attackerWhite ? toRow + 1 : toRow - 1;
+        if (r >= 0 && r < 10 && !removed[r * 9 + toCol]) {
+            piece = board[r][toCol];
+            if (piece && piece[0] === P.PAWN && piece[1] === attackerWhite) {
+                return (r * 9 + toCol) * 8 + P.PAWN;
+            }
+        }
+        // 白兵过河（目标行 row<=4，兵在同行左右）可横击；黑卒 row>=5
+        if (attackerWhite ? toRow <= 4 : toRow >= 5) {
+            c = toCol - 1;
+            if (c >= 0 && !removed[toRow * 9 + c]) {
+                piece = board[toRow][c];
+                if (piece && piece[0] === P.PAWN && piece[1] === attackerWhite) {
+                    return (toRow * 9 + c) * 8 + P.PAWN;
+                }
+            }
+            c = toCol + 1;
+            if (c < 9 && !removed[toRow * 9 + c]) {
+                piece = board[toRow][c];
+                if (piece && piece[0] === P.PAWN && piece[1] === attackerWhite) {
+                    return (toRow * 9 + c) * 8 + P.PAWN;
+                }
+            }
+        }
+
+        // ---- 士（6）/ 将（贴身）：目标格必须位于攻击方九宫半场（与 isSquareAttacked 一致）----
+        const palaceTarget = toCol >= 3 && toCol <= 5 &&
+            (attackerWhite ? toRow >= 7 : toRow <= 2);
+        if (palaceTarget) {
+            for (let i = 0; i < 4; i++) {
+                r = toRow + DIAG_DR[i];
+                c = toCol + DIAG_DC[i];
+                if (r < 0 || r >= 10) continue;
+                if (!removed[r * 9 + c]) {
+                    piece = board[r][c];
+                    if (piece && piece[1] === attackerWhite && piece[0] === P.ADVISOR) {
+                        return (r * 9 + c) * 8 + P.ADVISOR;
+                    }
+                }
+            }
+        }
+
+        // ---- 马（12）：8 个反向马位 + 蹩马腿（腿格也受 removed 影响）----
+        for (let i = 0; i < 8; i++) {
+            const kr = toRow + KNIGHT_DR[i], kc = toCol + KNIGHT_DC[i];
+            if (kr < 0 || kr >= 10 || kc < 0 || kc >= 9) continue;
+            if (removed[kr * 9 + kc]) continue;
+            piece = board[kr][kc];
+            if (!piece || piece[1] !== attackerWhite || piece[0] !== P.KNIGHT) continue;
+            const dr = toRow - kr, dc = toCol - kc;
+            const legRow = kr + Math.sign(dr) * (Math.abs(dr) > 1 ? 1 : 0);
+            const legCol = kc + Math.sign(dc) * (Math.abs(dc) > 1 ? 1 : 0);
+            if (!removed[legRow * 9 + legCol] && board[legRow][legCol] === null) {
+                return (kr * 9 + kc) * 8 + P.KNIGHT;
+            }
+        }
+
+        // ---- 象（12）：斜向射线，第 1 个棋子若是攻击方象则攻击 ----
+        for (let dir = 0; dir < 4; dir++) {
+            const dr = DIAG_DR[dir], dc = DIAG_DC[dir];
+            r = toRow + dr;
+            c = toCol + dc;
+            while (r >= 0 && r < 10 && c >= 0 && c < 9) {
+                if (!removed[r * 9 + c]) {
+                    piece = board[r][c];
+                    if (piece) {
+                        if (piece[1] === attackerWhite && piece[0] === P.BISHOP) {
+                            return (r * 9 + c) * 8 + P.BISHOP;
+                        }
+                        break;
+                    }
+                }
+                r += dr;
+                c += dc;
+            }
+        }
+
+        // ---- 炮（13.5）/ 车（27）：正交射线。炮价值更低，两条线索合并取最小：
+        //      射线上第 1 个棋子若是攻击方车则记下车攻击；
+        //      第 1 子为炮架、第 2 子若是攻击方炮则炮攻击（炮 < 车，发现即返回）----
+        let rookSq = SEE_NONE;
+        for (let dir = 0; dir < 4; dir++) {
+            const dr = ORTHO_DR[dir], dc = ORTHO_DC[dir];
+            r = toRow + dr;
+            c = toCol + dc;
+            let screenSeen = false;
+            while (r >= 0 && r < 10 && c >= 0 && c < 9) {
+                const idx = r * 9 + c;
+                if (!removed[idx]) {
+                    piece = board[r][c];
+                    if (piece) {
+                        if (!screenSeen) {
+                            if (piece[1] === attackerWhite && piece[0] === P.ROOK && rookSq === SEE_NONE) {
+                                rookSq = idx * 8 + P.ROOK;
+                            }
+                            screenSeen = true; // 炮架（无论敌我）
+                        } else {
+                            // 第 2 个棋子：攻击方炮构成跳跃攻击，其后不可能再有攻击线
+                            if (piece[1] === attackerWhite && piece[0] === P.CANNON) {
+                                return idx * 8 + P.CANNON;
+                            }
+                            break;
+                        }
+                    }
+                }
+                r += dr;
+                c += dc;
+            }
+        }
+        if (rookSq !== SEE_NONE) return rookSq;
+
+        // ---- 将（300）：正交贴身攻击（飞将仅对防守方王成立，SEE 中不适用）----
+        if (palaceTarget) {
+            for (let i = 0; i < 4; i++) {
+                r = toRow + ORTHO_DR[i];
+                c = toCol + ORTHO_DC[i];
+                if (r < 0 || r >= 10 || c < 0 || c >= 9) continue;
+                if (!removed[r * 9 + c]) {
+                    piece = board[r][c];
+                    if (piece && piece[1] === attackerWhite && piece[0] === P.KING) {
+                        return (r * 9 + c) * 8 + P.KING;
+                    }
+                }
+            }
+        }
+        return SEE_NONE;
+    }
+
+    // 计算 from→to 吃子的静态交换净收益（发起方视角，排序与剪枝只关心相对大小）。
+    // 热路径零分配：removed 用触碰恢复代替整表清零，收益序列复用模块级缓冲。
+    function seeCapture(fromRow, fromCol, toRow, toCol) {
+        const board = gameState.board;
+        const victim = board[toRow][toCol];
+        const mover = board[fromRow][fromCol];
+        if (!victim || !mover) return 0;
+
+        const removed = SEE_REMOVED;
+        const touched = SEE_TOUCHED;
+        let touchedCount = 0;
+        const removeSq = (sq) => {
+            removed[sq] = 1;
+            touched[touchedCount++] = sq;
+        };
+
+        const fromSq = fromRow * 9 + fromCol;
+        removed[fromSq] = 1; // 走子方起飞（X-ray 暴露）
+        touched[touchedCount++] = fromSq;
+
+        const moverWhite = mover[1];
+        // gains[k] = 交换进行 k+1 手后的累计净收益（发起方视角，任一方停手前的假想线）
+        const gains = SEE_GAINS;
+        gains[0] = pieceValues[victim[0]];
+        let occupant = pieceValues[mover[0]]; // 当前占据 to 的棋子价值
+        let sideWhite = !moverWhite;          // 下一手交换权归属
+        let d = 0;
+        const toSq = toRow * 9 + toCol;
+
+        while (occupant !== KING_VALUE) {
+            const packed = seeLeastValuableAttacker(toRow, toCol, sideWhite);
+            if (packed === SEE_NONE) break;
+            d++;
+            const attSq = packed >> 3;
+            const attType = packed & 7;
+            // sideWhite 吃掉 occupant：发起方视角的累计增减
+            gains[d] = gains[d - 1] + (sideWhite === moverWhite ? occupant : -occupant);
+            occupant = pieceValues[attType];
+            removeSq(attSq);
+            sideWhite = !sideWhite;
+        }
+
+        // 还原"任一方可随时停手"：从最后一手往前，capture k+1 的决策方
+        // （k 为奇数 → 对手方取 min；偶数 → 发起方取 max）只在改善自身时继续交换
+        for (let k = d; k >= 1; k--) {
+            gains[k - 1] = (k % 2 === 1)
+                ? Math.min(gains[k - 1], gains[k])
+                : Math.max(gains[k - 1], gains[k]);
+        }
+
+        // 精确恢复 removed 标记（下次 SEE 从全零状态开始）
+        for (let i = 0; i < touchedCount; i++) removed[touched[i]] = 0;
+        return gains[0];
+    }
+
+    // 生成某方全部吃子走法（静态搜索专用），按 SEE 降序（P6：替代 MVV 排序）
     function getAllCaptures(isWhite) {
         const moves = [];
 
@@ -1771,6 +1985,7 @@ const gameState = {
                                 type: piece[0],
                                 captured: true,
                                 victim: victim[0],
+                                see: seeCapture(row, col, toRow, toCol),
                                 score: 0
                             });
                         }
@@ -1779,13 +1994,14 @@ const gameState = {
             }
         }
 
-        moves.sort((a, b) => pieceValues[b.victim] - pieceValues[a.victim]);
+        moves.sort((a, b) => b.see - a.see || pieceValues[b.victim] - pieceValues[a.victim]);
         return moves;
     }
 
     // 计算每个走法的排序得分（写入 move.score），确定性的启发式：
-    //   TT best move (置顶) > 吃子 MVV-LVA > 杀手走法 > 历史得分
-    // MVV-LVA：被吃子价值越高、走子价值越低，越优先（用小棋子吃大棋子）。
+    //   TT best move (置顶) > 赢得/等价交换 (SEE≥0，按 SEE 降序) > 杀手走法 > 历史得分 > 亏本交换 (SEE<0)
+    // P6：吃子排序由 MVV-LVA 改为 SEE——静态交换评估会算完互吃序列，
+    // "用车吃有保护的兵"这类 MVV-LVA 高估的走法会被正确降级。
     function scoreMoves(moves, heuristics) {
         const ttBest = heuristics && heuristics.ttBestMove;
         const killers = heuristics && heuristics.killers; // [move|null, move|null]
@@ -1801,11 +2017,13 @@ const gameState = {
                 s += 1000000;
             }
 
-            // 2) 吃子走法：MVV-LVA。被吃子价值放大 10 倍减去走子价值。
+            // 2) 吃子走法：SEE 静态交换评估（P6 替代 MVV-LVA）。
+            //    赢得/等价交换（SEE ≥ 0）紧随 TT 走法按 SEE 降序；
+            //    亏本交换（SEE < 0）大幅降级到杀手走法/历史表之后（仍高于无历史安静走法），
+            //    避免浪费搜索在送子交换上——这正是 SEE 相对 MVV-LVA 的核心收益。
             if (move.captured) {
-                const victim = gameState.board[move.toRow][move.toCol][0];
-                const attacker = move.type;
-                s += 10000 + pieceValues[victim] * 10 - pieceValues[attacker];
+                const see = seeCapture(move.fromRow, move.fromCol, move.toRow, move.toCol);
+                s += see >= 0 ? 10000 + see * 10 : 1000 + see * 10;
             }
 
             // 3) 杀手走法（仅非吃子，因为吃子已由 MVV-LVA 覆盖）
@@ -2394,6 +2612,8 @@ const gameState = {
         getStats: () => searchStats,
         getStaticScore: () => searchScore,
         movePiece, // P6：测试/调试用（worker-smoke.js 直接驱动玩家走子，覆盖动画窗口悔棋复现）
+        seeCapture, // P6：测试/调试用（SEE 正确性验证）
+        getAllCaptures, // P6：测试/调试用（SEE 排序验证）
     };
     }
 

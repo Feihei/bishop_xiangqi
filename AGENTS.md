@@ -30,8 +30,8 @@ python -m http.server 8000               # 本地预览（或直接双击 index.
 | 反向射线攻击检测 | `isSquareAttacked` 从目标格向外扫描攻击者 |
 | Zobrist 哈希基础设施 | int32 双键（hi/lo 模拟 64 位），组合键取 53 位防精度溢出 |
 | Transposition Table | 置换表跨回合保留，按代次淘汰旧条目 |
-| 评估 | 子力 + 位置价值表，随走子增量维护 |
-| negamax 主搜索 | PVS、空着裁剪、LMR、Aspiration Windows、静态搜索 |
+| 评估 | 子力 + 位置价值表，随走子增量维护 | SEE | 静态交换评估（swap-off），主搜索吃子排序与静态搜索 delta 剪枝 |
+| negamax 主搜索 | PVS、空着裁剪、LMR、Aspiration Windows、静态搜索、SEE 排序 |
 | 栈式 make/unmake | 预分配撤销帧，`makeAIMoveInternal(move)` 返回撤销函数 |
 | 开局多样性 | 前两手从接近最优候选池随机挑选 |
 | 调试/测试钩子 | 引擎以 `window.__bishopEngine` 暴露（`findBestMove`、`getStats`、`MATE_BOUND`、`isPlayerMated`、`movePiece` 等） |
@@ -43,7 +43,8 @@ python -m http.server 8000               # 本地预览（或直接双击 index.
 3. **增量状态必须一致**：Zobrist 键、增量静态分、王位置缓存都在 make/unmake 中增量维护，任何改动须保证搜索后棋盘、行棋方、增量分完全还原（测试 3、6、7 会检查）。
 4. **mate 分数**：以 `MATE_BOUND = 90000` 为界，从 TT 读出时按 ply 校正；困毙与将死同值（游戏规则"困毙同负"）。
 5. **搜索时限**：easy/medium/hard 深度见 `gameState.aiDepths`，5 秒墙钟兜底；调试可用测试钩子直接设时限。
-6. **easy 评估噪声**：easy 难度在叶评估叠加确定性噪声（`easyEvalNoise`，由 board-only Zobrist 双键哈希派生，幅度 ±3 ≈ ±1 个兵）。必须保持确定性——改成 `Math.random` 会让置换表缓存的分数自相矛盾；幅度调整时注意别超过小棋子价值导致 easy 送子。
+6. **SEE 与攻击语义同步**：SEE 的攻击者识别（`seeLeastValuableAttacker`）必须与 `isSquareAttacked` 的反向射线语义逐条一致（车/炮/象/马/士/将/兵、蹩马腿、炮架、九宫半场限制），并受 `SEE_REMOVED` 虚拟腾空标记影响（交换中的 X-ray/炮架重算）。改动任一侧时两侧都要核对，否则排序与合法性判定脱节。
+7. **easy 评估噪声**：easy 难度在叶评估叠加确定性噪声（`easyEvalNoise`，由 board-only Zobrist 双键哈希派生，幅度 ±3 ≈ ±1 个兵）。必须保持确定性——改成 `Math.random` 会让置换表缓存的分数自相矛盾；幅度调整时注意别超过小棋子价值导致 easy 送子。
 
 ## 测试与验证要求
 
