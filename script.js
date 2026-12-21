@@ -1,7 +1,12 @@
-document.addEventListener('DOMContentLoaded', () => {
-
-    // 游戏状态
-    const gameState = {
+// P6 架构说明：本文件同时作为主线程脚本与 Web Worker 脚本（见文件末尾入口分发）。
+// - 浏览器主线程：DOMContentLoaded 后执行 initUI()，棋盘渲染与交互都在主线程；
+// - Worker 线程：环境无 document（typeof importScripts === 'function'）时走消息处理
+//   分支，在后台线程执行 findBestMove，消除搜索期间 UI 冻结。
+// 测试（test-engine.js / bench.js / ai-vs-ai.js）仍通过 DOM 桩在 Node 中加载本文件，
+// 与浏览器走同一 initUI 分支，window.__bishopEngine 钩子保持不变。
+//
+// 游戏状态
+const gameState = {
         board: [],
         currentPlayer: true, // true为白方，false为黑方
         selectedPiece: null,
@@ -70,13 +75,16 @@ document.addEventListener('DOMContentLoaded', () => {
         [[PIECE_TYPES.ROOK, true], [PIECE_TYPES.BISHOP, true], [PIECE_TYPES.KNIGHT, true], [PIECE_TYPES.ADVISOR, true], [PIECE_TYPES.KING, true], [PIECE_TYPES.ADVISOR, true], [PIECE_TYPES.BISHOP, true], [PIECE_TYPES.KNIGHT, true], [PIECE_TYPES.ROOK, true]]
     ];
 
-    // 初始化棋盘
-    const chessboard = document.getElementById('chessboard');
-    const statusText = document.getElementById('statusText');
-    const currentPlayerText = document.getElementById('currentPlayer');
-    const turnIndicator = document.getElementById('turnIndicator');
-    const gameModeText = document.getElementById('gameModeText');
-    const modeBtn = document.getElementById('modeBtn');
+    // UI 元素引用（P6：由 initUI() 在 DOMContentLoaded 后赋值；Worker 线程不初始化，保持 null）
+    let chessboard = null;
+    let statusText = null;
+    let currentPlayerText = null;
+    let turnIndicator = null;
+    let gameModeText = null;
+    let modeBtn = null;
+    let easyBtn = null;
+    let mediumBtn = null;
+    let hardBtn = null;
     
     // 深拷贝棋盘。board 是 10×9 数组，元素为 null 或 [type, isWhite]。
     // 比 JSON.parse(JSON.stringify()) 快——避免序列化开销，直接逐格拷贝小数组。
@@ -111,6 +119,7 @@ document.addEventListener('DOMContentLoaded', () => {
         gameState.historyIndex = -1;
         gameState.repetitionCount.clear();
         gameState.aiThinking = false;
+        cancelAISearch(); // P6：重开/切模式时终止后台搜索，作废未返回的结果
         
         statusText.textContent = '白方回合，请走棋';
         currentPlayerText.textContent = '白方回合';
@@ -173,7 +182,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // 如果轮到 AI 执子的一方走棋，则触发AI移动（P5：支持 AI 执白先手）
         if (isAISide(gameState.currentPlayer)) {
-            setTimeout(makeAIMove, 500);
+            // P6：记录排程时的行棋方与局面位置，触发时校验，悔棋/重开可作废本次排程
+            scheduleAIMove(500, { player: gameState.currentPlayer, historyIndex: gameState.historyIndex });
         }
     }
     
@@ -228,7 +238,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 切换游戏模式（P5：三态循环 人机执黑 → 人机执白 → 双人）
-    modeBtn.addEventListener('click', () => {
+    // 模式按钮监听在 initUI() 中绑定（P6）
+    function switchGameMode() {
         if (gameState.gameMode === 'pvc') {
             if (gameState.aiColor === 'black') {
                 // 人机（执黑）→ 人机（执白）
@@ -249,7 +260,7 @@ document.addEventListener('DOMContentLoaded', () => {
             modeBtn.textContent = '切换为人机对战（AI执白）';
         }
         initBoard();
-    });
+    }
     
     // 处理棋子点击
     function handlePieceClick(event) {
@@ -871,8 +882,19 @@ document.addEventListener('DOMContentLoaded', () => {
         pieceElement.classList.add('moving');
         pieceElement.style.transform = `translate(${deltaX}px, ${deltaY}px)`;
         
+        // P6：落盘令牌——动画期间发生悔棋/重开时，行棋方与历史位置会改变，
+        // 此时放弃本次落盘，避免在已回退的棋盘上执行过期走子（状态错位）。
+        const commitToken = { historyIndex: gameState.historyIndex, currentPlayer: gameState.currentPlayer };
+
         // 等待动画完成后更新棋盘状态
         setTimeout(() => {
+            if (gameState.historyIndex !== commitToken.historyIndex ||
+                gameState.currentPlayer !== commitToken.currentPlayer) {
+                // 棋盘已回退/重开：跳过本次落盘（DOM 由 updateBoard 兜底重建）
+                pieceElement.classList.remove('moving');
+                return;
+            }
+
             // 移除moving类
             pieceElement.classList.remove('moving');
 
@@ -979,7 +1001,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 如果是人机对战且轮到AI，则触发AI移动
                 // 轮到 AI 执子的一方走棋（P5：AI 可执白或执黑）
                 if (isAISide(gameState.currentPlayer) && !gameState.gameOver) {
-                    setTimeout(makeAIMove, 500);
+                    // P6：触发时校验局面未变（延迟窗口内的悔棋会作废本次排程）
+                    scheduleAIMove(500, { player: gameState.currentPlayer, historyIndex: gameState.historyIndex });
                 }
             }
         }, 300); // 与CSS过渡时间保持一致
@@ -1001,33 +1024,59 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
     
-    // 事件监听
-    document.getElementById('restartBtn').addEventListener('click', initBoard);
-    document.getElementById('undoBtn').addEventListener('click', undoMove);
+    // 事件监听在 initUI() 中绑定（P6）
     
-    // 悔棋功能
-    function undoMove() {
-        if (gameState.historyIndex <= 0 || gameState.gameOver) return;
-        
-        // 移动到上一个历史记录
+    // 单步回退（P6 由原悔棋主体提取）：historyIndex-- 并恢复对应快照；
+    // 支持回退到 historyIndex = -1 的初始局面（boardHistory 不含开局快照）。
+    function rollbackOneStep() {
         gameState.historyIndex--;
-        gameState.board = cloneBoard(gameState.boardHistory[gameState.historyIndex]);
+        if (gameState.historyIndex >= 0) {
+            gameState.board = cloneBoard(gameState.boardHistory[gameState.historyIndex]);
+        } else {
+            // 回到初始局面
+            gameState.board = cloneBoard(initialSetup);
+        }
 
         // 同步移除走子记录
         if (gameState.moveHistory.length > 0) {
             gameState.moveHistory.pop();
         }
-        
-        // 更新重复局面计数
+
+        // 更新重复局面计数（与原单步悔棋口径一致）
         const boardState = JSON.stringify(gameState.board);
         const count = gameState.repetitionCount.get(boardState) || 0;
         if (count > 0) {
             gameState.repetitionCount.set(boardState, count - 1);
         }
-                  
-        // 恢复玩家回合
+
         gameState.currentPlayer = !gameState.currentPlayer;
         gameState.gameOver = false;
+    }
+
+    // 悔棋功能
+    // P6 语义：人机模式悔棋 = 撤销到"玩家上一步走子之前"（AI 的应手一并撤销），
+    // 悔棋后必定轮到玩家，不再出现"撤掉 AI 应手后轮到 AI 却不触发思考"的卡死。
+    // AI 思考中点击悔棋 = 取消后台搜索（其结果基于旧局面，requestId 已作废）再撤销。
+    // 双人模式保持原有单步悔棋。
+    function undoMove() {
+        if (gameState.gameOver) return;
+
+        if (gameState.aiThinking) {
+            // 思考中悔棋：取消后台搜索（结果基于旧局面，requestId 已作废），
+            // 顶部必是玩家刚走的一手（AI 尚未应手），撤回到玩家走子前。
+            // historyIndex 为 0 时同样允许（撤回玩家的第一步，回到初始局面）。
+            if (gameState.historyIndex < 0) return;
+            cancelAISearch();
+            gameState.aiThinking = false;
+            rollbackOneStep();
+        } else {
+            if (gameState.historyIndex <= 0) return; // 无已完成的走子可撤
+            rollbackOneStep();
+            // 人机模式：撤完若轮到 AI（上一步是 AI 的应手），再撤一步回到玩家行棋前
+            if (gameState.gameMode === 'pvc' && isAISide(gameState.currentPlayer)) {
+                rollbackOneStep();
+            }
+        }
         
         // 更新界面
         updateBoard();
@@ -1043,14 +1092,7 @@ document.addEventListener('DOMContentLoaded', () => {
         turnIndicator.style.background = gameState.currentPlayer ? 'white' : 'black';
     }
 
-    // 初始化时添加难度按钮事件监听
-    const easyBtn = document.getElementById('easyBtn');
-    const mediumBtn = document.getElementById('mediumBtn');
-    const hardBtn = document.getElementById('hardBtn');
-    
-    easyBtn.addEventListener('click', () => setDifficulty('easy'));
-    mediumBtn.addEventListener('click', () => setDifficulty('medium'));
-    hardBtn.addEventListener('click', () => setDifficulty('hard'));
+    // 难度按钮监听在 initUI() 中绑定（P6）
     
     // 设置难度函数
     function setDifficulty(difficulty) {
@@ -1064,6 +1106,15 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById(`${difficulty}Btn`).classList.add('active');
         
         statusText.textContent = `已设置为${getDifficultyName(difficulty)}难度`;
+
+        // P6：AI 思考中切换难度 → 终止当前搜索并按新难度立即重搜（本手即生效）。
+        // 不在思考中时只影响下一手。
+        if (gameState.aiThinking && isAISide(gameState.currentPlayer)) {
+            cancelAISearch();
+            gameState.aiThinking = false;
+            makeAIMove();
+        }
+
         setTimeout(() => {
             if (!gameState.aiThinking && isAISide(gameState.currentPlayer)) {
                 statusText.textContent = `${gameState.currentPlayer ? '白方' : '黑方'}回合，请走棋`;
@@ -1071,8 +1122,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 1000);
     }
     
-    // 初始化游戏
-    initBoard();
+    // 初始化游戏由 initUI() 调用（P6）
 
     // AI
 
@@ -2111,7 +2161,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 bestValue = currentBestValue;
                 searchStats.depth = depth;
                 depth++;
-                statusText.textContent = `AI思考中...深度 ${depth - 1}`;
+                // P6：进度经钩子上报（主线程更新状态栏；Worker 线程 postMessage 给主线程）
+                if (reportSearchProgress) reportSearchProgress(depth - 1);
             } catch (e) {
                 if (e === SEARCH_TIMEOUT) {
                     // 超时打断。本轮根走法按启发式排序（上一轮最佳置顶），
@@ -2155,6 +2206,111 @@ document.addEventListener('DOMContentLoaded', () => {
         return bestMove;
     }
 
+    // ============ AI 后台搜索（P6：Web Worker） ============
+    // 搜索在独立 Worker 线程执行（同一份 script.js，Worker 环境无 document 走消息分支），
+    // 主线程 UI 全程不冻结。Worker 生命周期跨回合保留，TT / 杀手表 / 历史表随之跨回合复用。
+    let aiWorker = null;
+    let aiWorkerFailed = false; // Worker 创建失败（如 file:// 直开）后降级为主线程同步搜索
+    let aiRequestId = 0;       // 请求序号：重开/切模式后作废未返回的过期结果
+    let reportSearchProgress = null; // 搜索进度上报钩子（findBestMove 每搜完一层调用）
+
+    function ensureAIWorker() {
+        if (aiWorker || aiWorkerFailed) return aiWorker;
+        try {
+            // 复用 script.js 作为 Worker 脚本：文件内按环境分发，无需第二份引擎代码
+            aiWorker = new Worker('script.js');
+            aiWorker.onmessage = (e) => {
+                const msg = e.data;
+                if (!msg) return;
+                if (msg.type === 'progress') {
+                    // 深度进度（AI 仍在思考，requestId 必然有效，仍校验以防万一）
+                    if (msg.requestId === aiRequestId && gameState.aiThinking) {
+                        statusText.textContent = `AI思考中...深度 ${msg.depth}`;
+                    }
+                    return;
+                }
+                if (msg.type === 'error') {
+                    // 后台搜索异常：主线程盘面未动，降级为同步重搜一次
+                    fallbackSyncAIMove(msg.requestId);
+                    return;
+                }
+                if (msg.type === 'result' && msg.requestId === aiRequestId) {
+                    applyAIMoveResult(msg.move, msg.stats);
+                }
+                // requestId 不匹配 = 过期结果（已重开/切模式），直接丢弃
+            };
+            aiWorker.onerror = () => {
+                // Worker 加载失败（file:// 协议等）：标记降级，当前请求回退同步搜索
+                aiWorkerFailed = true;
+                terminateAIWorker();
+                fallbackSyncAIMove(aiRequestId);
+            };
+        } catch (e) {
+            aiWorkerFailed = true;
+            aiWorker = null;
+        }
+        return aiWorker;
+    }
+
+    function terminateAIWorker() {
+        if (aiWorker) {
+            aiWorker.terminate();
+            aiWorker = null;
+        }
+    }
+
+    // 重开 / 切换模式时调用：终止后台搜索并作废未返回的结果
+    function cancelAISearch() {
+        aiRequestId++;
+        terminateAIWorker();
+    }
+
+    // 延迟触发 AI 行棋（P6）：走子动画后延迟 500ms 才真正 makeAIMove。
+    // 触发时校验局面未变——否则玩家在延迟窗口内悔棋后，过期触发会让 AI 替玩家行棋
+    //（复现：白方走子 → 动画结束排程触发 → 窗口内悔棋 → 触发仍开火 → AI 以白方视角搜索并落子）。
+    function scheduleAIMove(delay, expected) {
+        setTimeout(() => {
+            if (gameState.gameOver || gameState.aiThinking) return;
+            if (expected &&
+                (gameState.currentPlayer !== expected.player ||
+                 gameState.historyIndex !== expected.historyIndex)) {
+                return; // 排程后局面已变化（悔棋/重开等），触发作废
+            }
+            if (!isAISide(gameState.currentPlayer)) return; // 轮到的已不是 AI 执子方
+            makeAIMove();
+        }, delay);
+    }
+
+    // 主线程把 Worker 返回的最佳走法落盘（与旧版同步路径相同的 UI 收尾）
+    function applyAIMoveResult(bestMove, stats) {
+        if (bestMove) {
+            movePiece(bestMove.fromRow, bestMove.fromCol, bestMove.toRow, bestMove.toCol);
+        } else {
+            // AI无合法移动，说明被将死或困毙，游戏结束（P5：AI 可执白或执黑，胜利方随之变化）
+            gameState.gameOver = true;
+            statusText.innerHTML = `<span style="color:gold;font-weight:bold;">${gameState.aiColor === 'white' ? '黑方胜利！' : '白方胜利！'}</span>`;
+            currentPlayerText.textContent = '游戏结束';
+            turnIndicator.style.background = 'transparent';
+        }
+        gameState.aiThinking = false;
+        if (stats) searchStats = stats;
+    }
+
+    // Worker 不可用/异常时的同步降级：退回旧版行为（搜索期间 UI 冻结，但游戏可继续）
+    function fallbackSyncAIMove(requestId) {
+        if (requestId !== aiRequestId) return;
+        setTimeout(() => {
+            if (requestId !== aiRequestId) return;
+            let bestMove = null;
+            try {
+                bestMove = findBestMove();
+            } catch (err) {
+                bestMove = null; // 与旧版一致：异常时视为无合法走法收尾
+            }
+            applyAIMoveResult(bestMove, null);
+        }, 30);
+    }
+
     // AI移动函数，使用当前难度
     function getDifficultyName(difficulty) {
         const names = { easy: '简单', medium: '中等', hard: '困难' };
@@ -2166,33 +2322,29 @@ document.addEventListener('DOMContentLoaded', () => {
         
         gameState.aiThinking = true;
         statusText.textContent = `AI思考中 (${getDifficultyName(gameState.aiDifficulty)}难度)...`;
-        
-        // 根据难度设置思考时间
-        const thinkTime = gameState.aiDifficulty === 'easy' ? 500 : 
-                        gameState.aiDifficulty === 'medium' ? 800 : 1200;
-        
-        setTimeout(() => {
-            const bestMove = findBestMove();
-            
-            if (bestMove) {
-                // 使用新的数据结构执行移动
-                movePiece(bestMove.fromRow, bestMove.fromCol, bestMove.toRow, bestMove.toCol);
-            } else {
-                // AI无合法移动，说明被将死或困毙，游戏结束（P5：AI 可执白或执黑，胜利方随之变化）
-                gameState.gameOver = true;
-                statusText.innerHTML = `<span style="color:gold;font-weight:bold;">${gameState.aiColor === 'white' ? '黑方胜利！' : '白方胜利！'}</span>`;
-                currentPlayerText.textContent = '游戏结束';
-                turnIndicator.style.background = 'transparent';
-                gameState.aiThinking = false;
-                return;
-            }
-            
-            gameState.aiThinking = false;
-        }, thinkTime);
+
+        const requestId = ++aiRequestId;
+        const worker = ensureAIWorker();
+        if (worker) {
+            // 发送盘面快照给后台线程搜索（boardHistory 供搜索内重复判和与开局多样性判断）
+            worker.postMessage({
+                type: 'search',
+                requestId,
+                board: gameState.board.map(row =>
+                    row.map(cell => (cell ? [cell[0], cell[1]] : null))),
+                currentPlayer: gameState.currentPlayer,
+                difficulty: gameState.aiDifficulty,
+                boardHistory: gameState.boardHistory,
+            });
+        } else {
+            fallbackSyncAIMove(requestId);
+        }
     }
 
     // ============ 调试/测试钩子（P4） ============
     // 暴露引擎内部给自动化测试（test-engine.js）与控制台调试使用，不影响正常游戏。
+    // P6：Worker 环境没有 window，跳过挂载；Node 测试与浏览器主线程照常暴露。
+    if (typeof window !== 'undefined') {
     window.__bishopEngine = {
         gameState,
         PIECE_TYPES,
@@ -2218,6 +2370,72 @@ document.addEventListener('DOMContentLoaded', () => {
         makeAIMoveInternal,
         getStats: () => searchStats,
         getStaticScore: () => searchScore,
+        movePiece, // P6：测试/调试用（worker-smoke.js 直接驱动玩家走子，覆盖动画窗口悔棋复现）
     };
+    }
 
-});
+    // ============ UI 初始化（P6：原 DOMContentLoaded 闭包体的 UI 部分） ============
+    // 元素查找与事件绑定推迟到 DOM 就绪后；Worker 分支不会调用本函数。
+    function initUI() {
+        chessboard = document.getElementById('chessboard');
+        statusText = document.getElementById('statusText');
+        currentPlayerText = document.getElementById('currentPlayer');
+        turnIndicator = document.getElementById('turnIndicator');
+        gameModeText = document.getElementById('gameModeText');
+        modeBtn = document.getElementById('modeBtn');
+        easyBtn = document.getElementById('easyBtn');
+        mediumBtn = document.getElementById('mediumBtn');
+        hardBtn = document.getElementById('hardBtn');
+
+        modeBtn.addEventListener('click', switchGameMode);
+        document.getElementById('restartBtn').addEventListener('click', initBoard);
+        document.getElementById('undoBtn').addEventListener('click', undoMove);
+        easyBtn.addEventListener('click', () => setDifficulty('easy'));
+        mediumBtn.addEventListener('click', () => setDifficulty('medium'));
+        hardBtn.addEventListener('click', () => setDifficulty('hard'));
+
+        // 搜索进度钩子（P6）：状态栏实时显示搜索深度
+        reportSearchProgress = (depth) => {
+            statusText.textContent = `AI思考中...深度 ${depth}`;
+        };
+
+        initBoard();
+    }
+
+    // ============ 入口分发（P6） ============
+    if (typeof document === 'undefined' && typeof importScripts === 'function') {
+        // Worker 分支：监听主线程请求，在后台线程执行 findBestMove。
+        // Worker 实例跨回合存活：TT / 杀手表 / 历史表随 initSearchContext 跨回合保留。
+        let workerRequestId = 0;
+        reportSearchProgress = (depth) => {
+            self.postMessage({ type: 'progress', requestId: workerRequestId, depth });
+        };
+        self.onmessage = (e) => {
+            const msg = e.data;
+            if (!msg || msg.type !== 'search') return;
+            workerRequestId = msg.requestId;
+            // 用主线程发来的盘面快照覆盖本地 gameState（Worker 自持一份独立状态）
+            gameState.board = msg.board;
+            gameState.currentPlayer = msg.currentPlayer;
+            gameState.aiDifficulty = msg.difficulty;
+            gameState.boardHistory = msg.boardHistory;
+            try {
+                const move = findBestMove();
+                self.postMessage({
+                    type: 'result',
+                    requestId: msg.requestId,
+                    move,
+                    stats: { ...searchStats },
+                });
+            } catch (err) {
+                self.postMessage({
+                    type: 'error',
+                    requestId: msg.requestId,
+                    message: String(err && err.message || err),
+                });
+            }
+        };
+    } else {
+        // 浏览器 / Node 测试分支：与改造前一致，DOMContentLoaded 后初始化 UI
+        document.addEventListener('DOMContentLoaded', initUI);
+    }
