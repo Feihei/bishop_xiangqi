@@ -1839,7 +1839,30 @@ const gameState = {
     // P5 清理：旧版在此处做"对方被将军 +20"加成——懒合法性验证下，搜索路径中
     // "刚走子的一方被将军"不可能出现（走后己王被攻击的走法已被过滤），
     // 该分支是死代码却让每个叶子节点多付一次攻击检测，已移除。
+    // ============ easy 难度评估噪声（P6） ============
+    // 幅度 ±3 ≈ ±1 个兵（量纲见 P5 校准：兵=3），让 easy 偶尔错过微弱优势/轻微失位，
+    // 但不至于送子（车/马/炮 12~27 远超噪声幅度）。仅 easy 难度叠加，不影响 medium/hard。
+    const EASY_EVAL_NOISE = 3;
+
+    // 由 board-only Zobrist 双键派生确定性伪随机数 ∈ [-1, 1)：
+    // 同一局面（无论行棋视角、搜索路径、搜索轮次）得到相同噪声——
+    // 因此不会破坏置换表一致性/重复检测，也不会让同一局面反复摇摆。
+    // 注意：勿改为 Math.random（随机噪声会让 TT 缓存的分数自相矛盾）。
+    function easyEvalNoise() {
+        let h = Math.imul(currentBoardHi, 0x9E3779B1) ^ Math.imul(currentBoardLo, 0x85EBCA77);
+        h ^= h >>> 13;
+        h = Math.imul(h, 0xC2B2AE3D);
+        h ^= h >>> 16;
+        return ((h >>> 0) / 4294967296 * 2 - 1) * EASY_EVAL_NOISE;
+    }
+
     function evaluateBoard(sideToMove) {
+        if (gameState.aiDifficulty === 'easy') {
+            // 噪声以黑方正量纲叠加在 searchScore 上、再转行棋方视角，
+            // 保证白/黑两个视角对同一局面拿到一致的确定性扰动（negamax 契约不变）
+            const noisy = searchScore + easyEvalNoise();
+            return sideToMove ? -noisy : noisy;
+        }
         return sideToMove ? -searchScore : searchScore;
     }
 

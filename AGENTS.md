@@ -5,7 +5,8 @@
 ## 项目概览
 
 - 纯前端单页游戏：原生 HTML / CSS / JavaScript，**无任何依赖、无构建步骤**。
-- 所有游戏逻辑与 AI 引擎都在 `script.js` 一个文件内（约 2200 行，`DOMContentLoaded` 闭包包裹）。
+- 所有游戏逻辑与 AI 引擎都在 `script.js` 一个文件内（顶层作用域，文件末尾按环境分发）。
+- P6：`script.js` 同时作为主线程脚本与 Web Worker 脚本（同一份代码）：主线程负责 UI、走子应用与消息调度，AI 搜索在 Worker 线程异步执行（消除思考期 UI 冻结）；Worker 创建失败（如 file:// 直开）自动降级为主线程同步搜索。UI 元素查找与事件绑定集中在 `initUI()`。
 - Node 仅用于运行测试与基准脚本（同样无依赖）。
 
 ## 常用命令
@@ -33,7 +34,7 @@ python -m http.server 8000               # 本地预览（或直接双击 index.
 | negamax 主搜索 | PVS、空着裁剪、LMR、Aspiration Windows、静态搜索 |
 | 栈式 make/unmake | 预分配撤销帧，`makeAIMoveInternal(move)` 返回撤销函数 |
 | 开局多样性 | 前两手从接近最优候选池随机挑选 |
-| 调试/测试钩子 | 引擎以 `window.__bishopEngine` 暴露（`findBestMove`、`getStats`、`MATE_BOUND`、`isPlayerMated` 等） |
+| 调试/测试钩子 | 引擎以 `window.__bishopEngine` 暴露（`findBestMove`、`getStats`、`MATE_BOUND`、`isPlayerMated`、`movePiece` 等） |
 
 ## 引擎关键约定（改引擎前必读）
 
@@ -42,6 +43,7 @@ python -m http.server 8000               # 本地预览（或直接双击 index.
 3. **增量状态必须一致**：Zobrist 键、增量静态分、王位置缓存都在 make/unmake 中增量维护，任何改动须保证搜索后棋盘、行棋方、增量分完全还原（测试 3、6、7 会检查）。
 4. **mate 分数**：以 `MATE_BOUND = 90000` 为界，从 TT 读出时按 ply 校正；困毙与将死同值（游戏规则"困毙同负"）。
 5. **搜索时限**：easy/medium/hard 深度见 `gameState.aiDepths`，5 秒墙钟兜底；调试可用测试钩子直接设时限。
+6. **easy 评估噪声**：easy 难度在叶评估叠加确定性噪声（`easyEvalNoise`，由 board-only Zobrist 双键哈希派生，幅度 ±3 ≈ ±1 个兵）。必须保持确定性——改成 `Math.random` 会让置换表缓存的分数自相矛盾；幅度调整时注意别超过小棋子价值导致 easy 送子。
 
 ## 测试与验证要求
 
