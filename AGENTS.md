@@ -13,6 +13,7 @@
 
 ```bash
 node test-engine.js                      # 引擎全量测试套件（改动 script.js 后必须跑）
+node test-worker.js                      # Worker 层测试：调度/悔棋/难度交互回归（改动交互层后运行）
 node bench.js                            # 性能基准：各难度搜索 + Zobrist 微基准
 node ai-vs-ai.js sanity                  # 自对弈正确性验证
 node ai-vs-ai.js smoke                   # 快速对弈冒烟（easy / medium 各一局）
@@ -49,6 +50,7 @@ python -m http.server 8000               # 本地预览（或直接双击 index.
 ## 测试与验证要求
 
 - 改 `script.js`（引擎、走法、评估、UI 逻辑）后**必须**运行 `node test-engine.js`，全部断言通过才算完成。
+- 涉及 Worker 调度、悔棋/难度交互或 `makeAIMove` 相关逻辑的改动，另跑 `node test-worker.js`（覆盖动画窗口悔棋回归等交互层断言）。
 - 涉及搜索或评估的性能相关改动，另跑 `node bench.js` 对比节点数/耗时，避免性能回退。
 - 涉及开局随机性或平衡性改动，跑 `node ai-vs-ai.js sanity && node ai-vs-ai.js smoke`。
 - 三个测试脚本都通过 `makeStubEl()` DOM 桩在 Node 中直接加载 `script.js`，无需浏览器；修改 `script.js` 顶层结构时注意保持桩兼容。
