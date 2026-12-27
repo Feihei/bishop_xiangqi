@@ -7,12 +7,22 @@
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
+    <!-- 手绘风核心（零依赖）：feTurbulence 噪声位移滤镜让棋盘直线产生圆珠笔描线的轻微抖动，
+         替代 rough.js；seed 固定保证每次渲染抖动形态一致 -->
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+        <defs>
+            <filter id="penWobble" x="-5%" y="-5%" width="110%" height="110%">
+                <feTurbulence type="fractalNoise" baseFrequency="0.022 0.032" numOctaves="3" seed="7" result="noise"/>
+                <feDisplacementMap in="SourceGraphic" in2="noise" scale="3" xChannelSelector="R" yChannelSelector="G"/>
+            </filter>
+        </defs>
+    </svg>
 
     <div class="container">
         <div class="header">
             <h1>主教中国象棋 Bishop Xiangqi - <span id="gameModeText">人机对战</span></h1>
             <div class="subtitle">象的走法同国际象棋（斜线任意格，不可越子，可过河）</div>
-            <div class="rules">白方先行 | 将死/困毙对方获胜 | 三次重复局面判和 | 其他规则同传统中国象棋</div>
+            <div class="rules">红方先行 | 将死/困毙对方获胜 | 三次重复局面判和 | 其他规则同传统中国象棋</div>
         </div>
         <div class="game-board">
             <div class="board" id="chessboard">
@@ -22,16 +32,25 @@
         <div class="controls">
             <div class="status" id="gameStatus">
                 <h2>游戏状态</h2>
-                <div id="statusText">白方回合，请走棋</div>
+                <div id="statusText">红方回合，请走棋</div>
                 <div class="player-turn">
-                    <div class="turn-indicator" id="turnIndicator" style="background: white;"></div>
-                    <span id="currentPlayer">白方回合</span>
+                    <div class="turn-indicator" id="turnIndicator" style="background: #c0392b;"></div>
+                    <span id="currentPlayer">红方回合</span>
                 </div>
             </div>
             
             <button class="btn" id="restartBtn">重新开始</button>
             <button class="btn" id="undoBtn">悔棋</button>
             <button class="btn" id="modeBtn">切换为双人对战</button>
+            <!-- 先后手选择（P7，仅人机对战显示）：红方先行，选谁先手即选谁执红 -->
+            <div class="special-rule" id="sidePanel">
+                <h3>先后手选择</h3>
+                <div class="side-buttons">
+                    <button class="btn side-btn active" id="humanFirstBtn">我先手</button>
+                    <button class="btn side-btn" id="aiFirstBtn">AI先手</button>
+                </div>
+                <p class="panel-hint">先手方执红先行，切换后重新开局</p>
+            </div>
             <!-- 添加难度选择 -->
             <div class="special-rule">
                 <h3>AI难度选择</h3>
@@ -40,7 +59,7 @@
                     <button class="btn difficulty-btn active" id="mediumBtn">中等</button>
                     <button class="btn difficulty-btn" id="hardBtn">困难</button>
                 </div>
-                <p style="margin-top: 10px; font-size: 0.8rem; color: #aaa;">
+                <p style="margin-top: 10px; font-size: 0.8rem; color: #8f866f;">
                     难度越高，AI思考时间越长
                 </p>
             </div>

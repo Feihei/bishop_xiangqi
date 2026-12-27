@@ -72,10 +72,15 @@ async function testMainThread() {
     const elements = {};
     function makeStubEl(id) {
         const listeners = {};
+        const classes = new Set();
         return {
             id, className: '', textContent: '', innerHTML: '',
             style: {}, dataset: {},
-            classList: { add() {}, remove() {} },
+            classList: {
+                add(c) { classes.add(c); },
+                remove(c) { classes.delete(c); },
+                contains(c) { return classes.has(c); },
+            },
             addEventListener(type, cb) { (listeners[type] = listeners[type] || []).push(cb); },
             appendChild() {}, remove() {},
             querySelector: () => makeStubEl(),
@@ -240,11 +245,11 @@ async function testMainThread() {
     assert(G.aiThinking === false && G.board[8][0] && G.board[8][0][1] === true,
         'T3: 新搜索结果正常落地');
 
-    // ---- T4: 双人模式保持单步悔棋 ----
+    // ---- T4: 双人模式保持单步悔棋；模式按钮两态切换（P7）----
     G.aiColor = 'black';
-    elements.modeBtn.__listeners.click[0](); // pvc（AI执黑）→ 人机（AI执白）
-    elements.modeBtn.__listeners.click[0](); // → 双人
+    elements.modeBtn.__listeners.click[0](); // 人机 → 双人
     assert(G.gameMode === 'pvp', 'T4: 已切到双人模式');
+    assert(elements.sidePanel.style.display === 'none', 'T4: 双人模式隐藏先后手面板');
     G.boardHistory = [snap(initSnap), snap(initSnap)];
     G.historyIndex = 1;
     G.moveHistory = [
@@ -254,8 +259,68 @@ async function testMainThread() {
     G.currentPlayer = true;
     elements.undoBtn.__listeners.click[0]();
     assert(G.historyIndex === 0 && G.currentPlayer === false, 'T4: 双人模式单步悔棋');
-    elements.modeBtn.__listeners.click[0](); // 双人 → 人机（AI执黑）
-    assert(G.gameMode === 'pvc' && G.aiColor === 'black', 'T4: 恢复人机（AI执黑）');
+    elements.modeBtn.__listeners.click[0](); // 双人 → 人机（保留原先后手）
+    assert(G.gameMode === 'pvc' && G.aiColor === 'black', 'T4: 恢复人机（保留原先后手设置）');
+    assert(elements.sidePanel.style.display !== 'none', 'T4: 人机模式显示先后手面板');
+
+    // ---- T4b: 先后手选择（P7）----
+    assert(elements.humanFirstBtn.classList.contains('active') &&
+        !elements.aiFirstBtn.classList.contains('active'), 'T4b: 默认「我先手」高亮');
+    const workersBeforeSide = workers.length;
+    elements.aiFirstBtn.__listeners.click[0](); // 切换 AI 先手
+    assert(G.aiColor === 'white', 'T4b: 选择 AI 先手后 aiColor=white');
+    assert(elements.aiFirstBtn.classList.contains('active') &&
+        !elements.humanFirstBtn.classList.contains('active'), 'T4b: 「AI先手」按钮高亮');
+    assert(G.historyIndex === -1 && G.currentPlayer === true && G.gameOver === false,
+        'T4b: 切换先后手后重新开局，红方先行');
+    await sleep(650);
+    const wSide = workers[workersBeforeSide];
+    assert(wSide && G.aiThinking === true, 'T4b: AI 先手（执红）自动开始思考');
+    assert(wSide && wSide.sent[0].currentPlayer === true, 'T4b: 搜索请求行棋方为红方');
+    elements.aiFirstBtn.__listeners.click[0](); // 重复点击当前选项
+    assert(G.aiThinking === true && workers.length === workersBeforeSide + 1,
+        'T4b: 重复点击当前先后手不重开对局');
+    elements.humanFirstBtn.__listeners.click[0](); // 思考中切回我先手
+    assert(G.aiColor === 'black' && G.aiThinking === false && wSide.terminated === true,
+        'T4b: 思考中切回我先手，取消搜索并重开');
+    assert(elements.humanFirstBtn.classList.contains('active') &&
+        !elements.aiFirstBtn.classList.contains('active'), 'T4b: 「我先手」按钮高亮');
+    await sleep(650);
+    assert(G.aiThinking === false && G.historyIndex === -1,
+        'T4b: 我先手重开后不触发 AI');
+
+    // ---- T4c: AI 先手（玩家执黑）下的悔棋语义 ----
+    elements.aiFirstBtn.__listeners.click[0]();
+    await sleep(650);
+    const wB = workers[workers.length - 1];
+    assert(wB && G.aiThinking === true, 'T4c: AI 先手开局思考');
+    wB.onmessage({ data: { type: 'result', requestId: wB.sent[0].requestId,
+        move: { fromRow: 9, fromCol: 0, toRow: 8, toCol: 0 } } }); // AI 红车开局
+    await sleep(400);
+    assert(G.historyIndex === 0 && G.currentPlayer === false, 'T4c: AI 开局落地，轮到玩家（黑）');
+    elements.undoBtn.__listeners.click[0](); // 玩家尚未走子
+    assert(G.historyIndex === 0 && G.currentPlayer === false, 'T4c: 玩家未走子时悔棋不生效');
+    E.movePiece(0, 0, 1, 0); // 玩家黑车 (0,0)→(1,0)
+    await sleep(900); // 动画 300ms + 延迟 500ms → AI 思考
+    assert(G.aiThinking === true && G.currentPlayer === true, 'T4c: 玩家走子后 AI 自动思考');
+    elements.undoBtn.__listeners.click[0](); // 思考中悔棋
+    assert(G.aiThinking === false && wB.terminated === true, 'T4c: 思考中悔棋取消搜索');
+    assert(G.historyIndex === 0 && G.currentPlayer === false,
+        'T4c: 撤回玩家这手，AI 开局保留，仍轮到玩家（黑）');
+    E.movePiece(0, 0, 1, 0); // 玩家再走一手
+    await sleep(900);
+    const wB2 = workers[workers.length - 1];
+    assert(wB2 && wB2 !== wB && G.aiThinking === true, 'T4c: AI 重新开始思考');
+    wB2.onmessage({ data: { type: 'result', requestId: wB2.sent[0].requestId,
+        move: { fromRow: 8, fromCol: 0, toRow: 7, toCol: 0 } } }); // AI 应手
+    await sleep(400);
+    assert(G.historyIndex === 2 && G.currentPlayer === false, 'T4c: AI 应手落地');
+    elements.undoBtn.__listeners.click[0](); // 应手后悔棋 → 连撤两手
+    assert(G.historyIndex === 0 && G.currentPlayer === false,
+        'T4c: 应手后悔棋连撤两手，回到 AI 开局后轮到玩家（黑）');
+    elements.humanFirstBtn.__listeners.click[0](); // 恢复我先手（AI 执黑）供后续用例使用
+    assert(G.aiColor === 'black' && G.gameMode === 'pvc', 'T4c: 恢复我先手（AI 执黑）');
+    await sleep(50);
 
     // ---- T6: 用户报告回归——动画/触发延迟窗口内悔棋，过期触发不得替玩家行棋 ----
     // 复现：AI执黑、玩家白方。白方走子 → 动画 300ms 后排程 500ms 延迟触发 →

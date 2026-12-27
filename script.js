@@ -85,7 +85,14 @@ const gameState = {
     let easyBtn = null;
     let mediumBtn = null;
     let hardBtn = null;
-    
+    let humanFirstBtn = null;
+    let aiFirstBtn = null;
+    let sidePanel = null;
+
+    // 手绘主题回合指示色（与 style.css 的 --ink-red/--ink-black 对应）：白方画红笔、黑方画黑笔
+    const INK_WHITE = '#c0392b';
+    const INK_BLACK = '#26241e';
+
     // 深拷贝棋盘。board 是 10×9 数组，元素为 null 或 [type, isWhite]。
     // 比 JSON.parse(JSON.stringify()) 快——避免序列化开销，直接逐格拷贝小数组。
     function cloneBoard(src) {
@@ -121,15 +128,21 @@ const gameState = {
         gameState.aiThinking = false;
         cancelAISearch(); // P6：重开/切模式时终止后台搜索，作废未返回的结果
         
-        statusText.textContent = '白方回合，请走棋';
-        currentPlayerText.textContent = '白方回合';
-        turnIndicator.style.background = 'white';
+        // P7：AI 先手（AI 执红）时直接提示 AI 思考中，不闪现"红方回合，请走棋"误导玩家
+        if (isAISide(gameState.currentPlayer)) {
+            statusText.textContent = 'AI先行，思考中...';
+            currentPlayerText.textContent = '红方回合（AI）';
+        } else {
+            statusText.textContent = '红方回合，请走棋';
+            currentPlayerText.textContent = '红方回合';
+        }
+        turnIndicator.style.background = INK_WHITE;
 
-        // 模式标签与按钮文案（P5：区分 AI 执黑/执白，按钮提示下一步切换目标）
+        // 模式标签与按钮文案（P7：模式按钮只切人机/双人；先后手由先后手选择面板控制）
         gameModeText.textContent = gameState.gameMode === 'pvp' ? '双人对战'
-            : (gameState.aiColor === 'white' ? '人机对战（AI执白）' : '人机对战（AI执黑）');
-        modeBtn.textContent = gameState.gameMode === 'pvp' ? '切换为人机对战（AI执黑）'
-            : (gameState.aiColor === 'white' ? '切换为双人对战' : '切换为人机对战（AI执白）');
+            : (gameState.aiColor === 'white' ? '人机对战（AI执红）' : '人机对战（AI执黑）');
+        modeBtn.textContent = gameState.gameMode === 'pvp' ? '切换为人机对战' : '切换为双人对战';
+        updateSideUI();
 
         // 创建棋盘格子
         chessboard.innerHTML = '';
@@ -237,28 +250,30 @@ const gameState = {
         }
     }
 
-    // 切换游戏模式（P5：三态循环 人机执黑 → 人机执白 → 双人）
+    // 切换游戏模式（P7：两态切换 人机对战 ↔ 双人对战）
+    // 人机对战的先后手（AI 执子方）由独立的先后手选择面板控制，切换模式时保留上次选择。
     // 模式按钮监听在 initUI() 中绑定（P6）
     function switchGameMode() {
-        if (gameState.gameMode === 'pvc') {
-            if (gameState.aiColor === 'black') {
-                // 人机（执黑）→ 人机（执白）
-                gameState.aiColor = 'white';
-                gameModeText.textContent = '人机对战（AI执白）';
-                modeBtn.textContent = '切换为双人对战';
-            } else {
-                // 人机（执白）→ 双人
-                gameState.gameMode = 'pvp';
-                gameModeText.textContent = '双人对战';
-                modeBtn.textContent = '切换为人机对战（AI执黑）';
-            }
-        } else {
-            // 双人 → 人机（执黑）
-            gameState.gameMode = 'pvc';
-            gameState.aiColor = 'black';
-            gameModeText.textContent = '人机对战（AI执黑）';
-            modeBtn.textContent = '切换为人机对战（AI执白）';
-        }
+        gameState.gameMode = gameState.gameMode === 'pvc' ? 'pvp' : 'pvc';
+        initBoard();
+    }
+
+    // 先后手选择面板显隐与高亮（P7）：仅人机对战显示；AI 执黑 = 我先手，AI 执红 = AI 先手
+    function updateSideUI() {
+        sidePanel.style.display = gameState.gameMode === 'pvc' ? '' : 'none';
+        humanFirstBtn.classList.remove('active');
+        aiFirstBtn.classList.remove('active');
+        (gameState.aiColor === 'white' ? aiFirstBtn : humanFirstBtn).classList.add('active');
+    }
+
+    // 选择先后手（P7，仅人机对战）：aiFirst=true 表示 AI 先手（AI 执红），false 表示我先手（我执红）。
+    // 切换会重新开局（AI 先手时由 initBoard 自动触发 AI 思考）；点击当前已生效的选项不重开，
+    // 避免误触清空进行中的棋局。
+    function setFirstHand(aiFirst) {
+        if (gameState.gameMode !== 'pvc') return;
+        const target = aiFirst ? 'white' : 'black';
+        if (gameState.aiColor === target) return;
+        gameState.aiColor = target;
         initBoard();
     }
     
@@ -975,7 +990,7 @@ const gameState = {
             const opponent = !gameState.currentPlayer;
             if (isPlayerMated(opponent)) {
                 gameState.gameOver = true;
-                statusText.innerHTML = `<span style="color:gold;font-weight:bold;">${gameState.currentPlayer ? '白方' : '黑方'}胜利！</span>`;
+                statusText.innerHTML = `<span style="color:#c0392b;font-weight:bold;">${gameState.currentPlayer ? '红方' : '黑方'}胜利！</span>`;
                 currentPlayerText.textContent = '游戏结束';
                 turnIndicator.style.background = 'transparent';
                 return;
@@ -989,14 +1004,14 @@ const gameState = {
                 const inCheck = isInCheck(gameState.currentPlayer);
         
                 if (inCheck) {
-                    statusText.innerHTML = `<span style="color:red;font-weight:bold;">${gameState.currentPlayer ? '白方' : '黑方'}被将军！</span>`;
-                    currentPlayerText.textContent = `${gameState.currentPlayer ? '白方' : '黑方'}回合（将军）`;
+                    statusText.innerHTML = `<span style="color:#c0392b;font-weight:bold;">${gameState.currentPlayer ? '红方' : '黑方'}被将军！</span>`;
+                    currentPlayerText.textContent = `${gameState.currentPlayer ? '红方' : '黑方'}回合（将军）`;
                 } else {
-                    statusText.textContent = `${gameState.currentPlayer ? '白方' : '黑方'}回合，请走棋`;
-                    currentPlayerText.textContent = `${gameState.currentPlayer ? '白方' : '黑方'}回合`;
+                    statusText.textContent = `${gameState.currentPlayer ? '红方' : '黑方'}回合，请走棋`;
+                    currentPlayerText.textContent = `${gameState.currentPlayer ? '红方' : '黑方'}回合`;
                 }
                 
-                turnIndicator.style.background = gameState.currentPlayer ? 'white' : 'black';
+                turnIndicator.style.background = gameState.currentPlayer ? INK_WHITE : INK_BLACK;
 
                 // 如果是人机对战且轮到AI，则触发AI移动
                 // 轮到 AI 执子的一方走棋（P5：AI 可执白或执黑）
@@ -1087,9 +1102,9 @@ const gameState = {
             addMoveIndicator(prevMove.fromRow, prevMove.fromCol, prevMove.pieceMoved[1]);
         }
 
-        statusText.textContent = `${gameState.currentPlayer ? '白方' : '黑方'}回合，请走棋`;
-        currentPlayerText.textContent = `${gameState.currentPlayer ? '白方' : '黑方'}回合`;
-        turnIndicator.style.background = gameState.currentPlayer ? 'white' : 'black';
+        statusText.textContent = `${gameState.currentPlayer ? '红方' : '黑方'}回合，请走棋`;
+        currentPlayerText.textContent = `${gameState.currentPlayer ? '红方' : '黑方'}回合`;
+        turnIndicator.style.background = gameState.currentPlayer ? INK_WHITE : INK_BLACK;
     }
 
     // 难度按钮监听在 initUI() 中绑定（P6）
@@ -1117,7 +1132,7 @@ const gameState = {
 
         setTimeout(() => {
             if (!gameState.aiThinking && isAISide(gameState.currentPlayer)) {
-                statusText.textContent = `${gameState.currentPlayer ? '白方' : '黑方'}回合，请走棋`;
+                statusText.textContent = `${gameState.currentPlayer ? '红方' : '黑方'}回合，请走棋`;
             }
         }, 1000);
     }
@@ -2529,7 +2544,7 @@ const gameState = {
         } else {
             // AI无合法移动，说明被将死或困毙，游戏结束（P5：AI 可执白或执黑，胜利方随之变化）
             gameState.gameOver = true;
-            statusText.innerHTML = `<span style="color:gold;font-weight:bold;">${gameState.aiColor === 'white' ? '黑方胜利！' : '白方胜利！'}</span>`;
+            statusText.innerHTML = `<span style="color:#c0392b;font-weight:bold;">${gameState.aiColor === 'white' ? '黑方胜利！' : '红方胜利！'}</span>`;
             currentPlayerText.textContent = '游戏结束';
             turnIndicator.style.background = 'transparent';
         }
@@ -2629,6 +2644,9 @@ const gameState = {
         easyBtn = document.getElementById('easyBtn');
         mediumBtn = document.getElementById('mediumBtn');
         hardBtn = document.getElementById('hardBtn');
+        humanFirstBtn = document.getElementById('humanFirstBtn');
+        aiFirstBtn = document.getElementById('aiFirstBtn');
+        sidePanel = document.getElementById('sidePanel');
 
         modeBtn.addEventListener('click', switchGameMode);
         document.getElementById('restartBtn').addEventListener('click', initBoard);
@@ -2636,6 +2654,8 @@ const gameState = {
         easyBtn.addEventListener('click', () => setDifficulty('easy'));
         mediumBtn.addEventListener('click', () => setDifficulty('medium'));
         hardBtn.addEventListener('click', () => setDifficulty('hard'));
+        humanFirstBtn.addEventListener('click', () => setFirstHand(false));
+        aiFirstBtn.addEventListener('click', () => setFirstHand(true));
 
         // 搜索进度钩子（P6）：状态栏实时显示搜索深度
         reportSearchProgress = (depth) => {
