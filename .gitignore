@@ -9,5 +9,8 @@ $BOX_AGENT_SCRATCH_DIR/
 ai-vs-ai-progress-*.jsonl
 ai-vs-ai-results-*.json
 
-# 手写体子集字体（不入库：改文案后用 python tools/subset-font.py 重新生成）
-fonts/
+# 手写体：原始字体（27.5MB）不入库；**子集 woff2（约 46KB）必须入库**——
+# GitHub Pages 等纯仓库部署只发布仓库内容，字体不入库就会缺字回落楷体
+fonts/*.ttf
+fonts/*.otf
+fonts/*.ttc

@@ -59,7 +59,7 @@ python -m http.server 8000               # 本地预览（或直接双击 index.
 ## 手写体字体（851LakeusNightWriting）
 
 - 标题 `h1`、棋子 `.piece`、按钮 `.btn` 使用手写体 `@font-face`（族名 `LakeusNight`），回退顺序为 KaiTi/STKaiti/雅黑——字体文件缺失时页面照常显示。
-- 字体文件 `fonts/851LakeusNightWriting-subset.woff2` **不入库**（`.gitignore` 忽略 `fonts/`）：子集只含页面实际渲染到的字符（约 216 字、46KB），原字体 27.5MB 不适合直接上网。
+- 字体子集 `fonts/851LakeusNightWriting-subset.woff2`（约 46KB）**必须入库**：GitHub Pages 等纯仓库部署只发布仓库内容，字体不入库页面就会缺字回落楷体。原始 27.5MB 字体才不入库（`.gitignore` 拦截 `fonts/*.ttf`）。
 - **改动页面文案（index.html / script.js / style.css 里的中文）后必须重新子集化**，否则新字在页面上会渲染成空白：
   ```bash
   pip install fonttools brotli   # 仅首次需要
