@@ -90,8 +90,8 @@ const gameState = {
     let sidePanel = null;
 
     // 手绘主题回合指示色（与 style.css 的 --ink-red/--ink-black 对应）：白方画红笔、黑方画黑笔
-    const INK_WHITE = '#c0392b';
-    const INK_BLACK = '#26241e';
+    const INK_WHITE = '#a32114';
+    const INK_BLACK = '#17140f';
 
     // 深拷贝棋盘。board 是 10×9 数组，元素为 null 或 [type, isWhite]。
     // 比 JSON.parse(JSON.stringify()) 快——避免序列化开销，直接逐格拷贝小数组。
@@ -655,18 +655,18 @@ const gameState = {
             const targetPiece = gameState.board[targetRow][targetCol];
             
             if (targetPiece) {
-                // 吃子位置 - 红色边框
+                // 吃子位置 - 行棋方笔色潦草大圈套住目标棋子
                 const marker = document.createElement('div');
-                marker.className = 'possible-capture';
+                marker.className = `possible-capture ${isWhite ? 'white' : 'black'}`;
                 marker.dataset.row = targetRow;
                 marker.dataset.col = targetCol;
                 
                 const cell = document.querySelector(`.cell[data-row="${targetRow}"][data-col="${targetCol}"]`);
                 cell.appendChild(marker);
             } else {
-                // 空位置 - 绿色圆点
+                // 空位置 - 行棋方笔色草绘小圆圈
                 const marker = document.createElement('div');
-                marker.className = 'possible-move';
+                marker.className = `possible-move ${isWhite ? 'white' : 'black'}`;
                 marker.dataset.row = targetRow;
                 marker.dataset.col = targetCol;
                 
@@ -990,7 +990,7 @@ const gameState = {
             const opponent = !gameState.currentPlayer;
             if (isPlayerMated(opponent)) {
                 gameState.gameOver = true;
-                statusText.innerHTML = `<span style="color:#c0392b;font-weight:bold;">${gameState.currentPlayer ? '红方' : '黑方'}胜利！</span>`;
+                statusText.innerHTML = `<span style="color:#a32114;font-weight:bold;">${gameState.currentPlayer ? '红方' : '黑方'}胜利！</span>`;
                 currentPlayerText.textContent = '游戏结束';
                 turnIndicator.style.background = 'transparent';
                 return;
@@ -1004,7 +1004,7 @@ const gameState = {
                 const inCheck = isInCheck(gameState.currentPlayer);
         
                 if (inCheck) {
-                    statusText.innerHTML = `<span style="color:#c0392b;font-weight:bold;">${gameState.currentPlayer ? '红方' : '黑方'}被将军！</span>`;
+                    statusText.innerHTML = `<span style="color:#a32114;font-weight:bold;">${gameState.currentPlayer ? '红方' : '黑方'}被将军！</span>`;
                     currentPlayerText.textContent = `${gameState.currentPlayer ? '红方' : '黑方'}回合（将军）`;
                 } else {
                     statusText.textContent = `${gameState.currentPlayer ? '红方' : '黑方'}回合，请走棋`;
@@ -2550,7 +2550,7 @@ const gameState = {
         } else {
             // AI无合法移动，说明被将死或困毙，游戏结束（P5：AI 可执白或执黑，胜利方随之变化）
             gameState.gameOver = true;
-            statusText.innerHTML = `<span style="color:#c0392b;font-weight:bold;">${gameState.aiColor === 'white' ? '黑方胜利！' : '红方胜利！'}</span>`;
+            statusText.innerHTML = `<span style="color:#a32114;font-weight:bold;">${gameState.aiColor === 'white' ? '黑方胜利！' : '红方胜利！'}</span>`;
             currentPlayerText.textContent = '游戏结束';
             turnIndicator.style.background = 'transparent';
         }
