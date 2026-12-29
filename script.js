@@ -2496,6 +2496,12 @@ const gameState = {
                 // requestId 不匹配 = 过期结果（已重开/切模式），直接丢弃
             };
             aiWorker.onerror = () => {
+                // 迟到的 onerror（P7）：本次请求已被 Worker 结果兑现（搜索完成、aiThinking 已复位），
+                // 说明 Worker 本身可用，多半是收尾期异常——只重建实例，不降级、不补搜。
+                if (!gameState.aiThinking) {
+                    terminateAIWorker();
+                    return;
+                }
                 // Worker 加载失败（file:// 协议等）：标记降级，当前请求回退同步搜索
                 aiWorkerFailed = true;
                 terminateAIWorker();
@@ -2555,6 +2561,9 @@ const gameState = {
     // Worker 不可用/异常时的同步降级：退回旧版行为（搜索期间 UI 冻结，但游戏可继续）
     function fallbackSyncAIMove(requestId) {
         if (requestId !== aiRequestId) return;
+        // 迟到降级守卫（P7）：该请求若已被 Worker 结果兑现（aiThinking 已复位），
+        // 不得再按"当前行棋方"补搜落子——否则 AI 会替玩家走一手。
+        if (!gameState.aiThinking) return;
         setTimeout(() => {
             if (requestId !== aiRequestId) return;
             let bestMove = null;
