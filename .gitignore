@@ -8,3 +8,6 @@ $BOX_AGENT_SCRATCH_DIR/
 # AI 自对弈测试运行产物（可由 node ai-vs-ai.js 重新生成）
 ai-vs-ai-progress-*.jsonl
 ai-vs-ai-results-*.json
+
+# 手写体子集字体（不入库：改文案后用 python tools/subset-font.py 重新生成）
+fonts/

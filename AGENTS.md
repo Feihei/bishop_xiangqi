@@ -56,6 +56,17 @@ python -m http.server 8000               # 本地预览（或直接双击 index.
 - 三个测试脚本都通过 `makeStubEl()` DOM 桩在 Node 中直接加载 `script.js`，无需浏览器；修改 `script.js` 顶层结构时注意保持桩兼容。
 - `ai-vs-ai-progress-*.jsonl` 与 `ai-vs-ai-results-*.json` 是运行产物（已加入 `.gitignore`，支持断点续跑），**不要提交、不要手工编辑**。
 
+## 手写体字体（851LakeusNightWriting）
+
+- 标题 `h1`、棋子 `.piece`、按钮 `.btn` 使用手写体 `@font-face`（族名 `LakeusNight`），回退顺序为 KaiTi/STKaiti/雅黑——字体文件缺失时页面照常显示。
+- 字体文件 `fonts/851LakeusNightWriting-subset.woff2` **不入库**（`.gitignore` 忽略 `fonts/`）：子集只含页面实际渲染到的字符（约 216 字、46KB），原字体 27.5MB 不适合直接上网。
+- **改动页面文案（index.html / script.js / style.css 里的中文）后必须重新子集化**，否则新字在页面上会渲染成空白：
+  ```bash
+  pip install fonttools brotli   # 仅首次需要
+  python tools/subset-font.py
+  ```
+  脚本自动从三个源文件抽取字符集（script.js 只取字符串字面量、跳过注释），生成 woff2 并打印体积；源字体缺字会直接报错。
+
 ## 代码风格
 
 - 无框架、无第三方依赖；新功能优先在现有单文件结构内按分区注释扩展。
